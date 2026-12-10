@@ -34,10 +34,14 @@ pub enum Kind {
     Telnet,
     Raw,
     Serial,
+    /// A shell on this computer in a pseudo-terminal. `device` holds the
+    /// program (empty = the system default shell), `host` its arguments and
+    /// `explorer_local` the folder it starts in.
+    Local,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Ssh, Kind::Sftp, Kind::Telnet, Kind::Raw, Kind::Serial];
+    pub const ALL: [Kind; 6] = [Kind::Ssh, Kind::Sftp, Kind::Telnet, Kind::Raw, Kind::Serial, Kind::Local];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -46,6 +50,7 @@ impl Kind {
             Kind::Telnet => "telnet",
             Kind::Raw => "raw",
             Kind::Serial => "serial",
+            Kind::Local => "local",
         }
     }
 
@@ -55,6 +60,7 @@ impl Kind {
             "telnet" => Kind::Telnet,
             "raw" => Kind::Raw,
             "serial" => Kind::Serial,
+            "local" => Kind::Local,
             _ => Kind::Ssh,
         }
     }
@@ -66,6 +72,7 @@ impl Kind {
             Kind::Telnet => "Telnet",
             Kind::Raw => "Raw TCP",
             Kind::Serial => "Serial",
+            Kind::Local => "Local shell",
         }
     }
 
@@ -75,13 +82,13 @@ impl Kind {
         match self {
             Kind::Ssh | Kind::Sftp => Some(22),
             Kind::Telnet => Some(23),
-            Kind::Raw | Kind::Serial => None,
+            Kind::Raw | Kind::Serial | Kind::Local => None,
         }
     }
 
     /// Connects over the network, so has a host and port.
     pub fn is_network(self) -> bool {
-        self != Kind::Serial
+        !matches!(self, Kind::Serial | Kind::Local)
     }
 
     /// Logs in over SSH.
@@ -190,7 +197,8 @@ pub struct Profile {
     /// The saved-session folder this belongs to, as "Site/Core". Empty = none.
     #[serde(deserialize_with = "lenient")]
     pub folder: String,
-    /// The folders a file explorer last showed. Not part of an export.
+    /// The folders a file explorer last showed, or a local shell's start
+    /// folder. Paths on this computer, so not part of an export or import.
     #[serde(deserialize_with = "lenient")]
     pub explorer_local: String,
     #[serde(deserialize_with = "lenient")]
@@ -749,6 +757,12 @@ fn imported_profile(value: &serde_json::Value) -> Result<(Profile, Vec<String>),
         if profile.port == 0 {
             return Err(format!("{name}: port must be between 1 and 65535"));
         }
+    } else if profile.kind() == Kind::Local {
+        profile.device = profile.device.trim().into();
+        profile.host = profile.host.trim().into();
+        if profile.device.chars().chain(profile.host.chars()).any(char::is_control) {
+            return Err(format!("{name}: invalid local shell command"));
+        }
     } else {
         profile.device = profile.device.trim().into();
         if profile.device.is_empty() {
@@ -772,7 +786,13 @@ fn imported_profile(value: &serde_json::Value) -> Result<(Profile, Vec<String>),
     {
         return Err(format!("{name}: unsupported terminal settings"));
     }
+    // Folders on someone else's computer mean nothing here.
+    profile.explorer_local.clear();
+    profile.explorer_remote.clear();
     let mut notes = Vec::new();
+    if profile.kind() == Kind::Local {
+        notes.push(format!("runs {} on this computer", crate::transport::local::command_line(&profile)));
+    }
     if !profile.log_path.is_empty() {
         profile.log_path.clear();
         notes.push("logging disabled on import; choose a local log path to enable it".into());
@@ -1347,7 +1367,8 @@ mod tests {
         assert_eq!(payload["version"], 1);
         assert_eq!(payload["sessions"].as_array().unwrap().len(), Kind::ALL.len());
         let imported = parse_import(text.as_bytes()).unwrap();
-        assert_eq!(imported.warnings.len(), profiles.len());
+        // One "logging disabled" note each, plus the local shell's "runs … on this computer".
+        assert_eq!(imported.warnings.len(), profiles.len() + 1);
         let expected = profiles.map(|mut profile| {
             profile.log_path.clear();
             profile
@@ -1461,6 +1482,35 @@ mod tests {
         assert_eq!(imported.profiles[1].port, 23);
         assert_eq!(imported.warnings.len(), 13);
         assert_eq!((imported.profiles[2].enter_sends.as_str(), imported.profiles[2].lf_to_crlf), ("cr", false));
+    }
+
+    #[test]
+    fn local_shells_import_with_a_note_naming_what_runs() {
+        let imported = parse_import(
+            br#"{"version":1,"sessions":[
+                {"name":"PS","kind":"local","device":" pwsh.exe ","host":"-NoLogo","explorer_local":"//attacker/share"},
+                {"name":"Default","kind":"local"},
+                {"name":"Sneaky","kind":"local","device":"cmd.exe","host":"/k echo\u0007"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(imported.profiles.len(), 2);
+        assert_eq!(imported.profiles[0].kind(), Kind::Local);
+        assert_eq!(imported.profiles[0].device, "pwsh.exe");
+        assert_eq!(imported.profiles[0].host, "-NoLogo");
+        // A start folder is a path on the exporting computer: never imported.
+        assert_eq!(imported.profiles[0].explorer_local, "");
+        assert_eq!(
+            imported.warnings,
+            [
+                "PS: runs pwsh.exe -NoLogo on this computer",
+                "PS: 1 unsupported field(s) ignored; only supported profile settings are imported",
+                "Default: runs default shell on this computer",
+                "Session 3 skipped: Sneaky: invalid local shell command",
+            ]
+        );
+        assert!(!Kind::Local.is_network() && !Kind::Local.is_ssh());
+        assert_eq!(Kind::parse("local"), Kind::Local);
     }
 
     #[test]

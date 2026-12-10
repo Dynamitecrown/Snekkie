@@ -7,6 +7,7 @@
 //! Adding a transport means writing one more worker; nothing else in the
 //! app needs to know how it works.
 
+pub mod local;
 pub mod serial;
 pub mod sftp;
 pub mod ssh;

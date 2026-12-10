@@ -62,7 +62,8 @@ const INSTRUCTIONS: &str = "Snekkie is the user's terminal for network devices a
      as if the user typed it, and is recorded in the session log when logging is on. Call list_sessions first, then \
      send_command one line at a time and read what comes back. After a session drops, such as when a host reboots, \
      reconnect_session brings it back; the user answers any password or host key question. If the user allows file \
-     access, the file tools work on SSH sessions and file explorer tabs over SFTP.";
+     access, the file tools work on SSH sessions and file explorer tabs over SFTP. Sessions of type Local shell \
+     are shells on the user's own computer, listed only when the user allows it; commands there run on that computer.";
 
 /// What agents are doing, for the app to show.
 #[derive(Clone, Debug, Default)]

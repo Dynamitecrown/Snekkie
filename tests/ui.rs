@@ -2469,6 +2469,8 @@ fn selected_theme_colors_can_be_edited_and_saved_as_a_named_copy() {
     open_preferences(&mut harness);
     harness.get_by_value("Snekkie Dark").click();
     harness.run_ok();
+    harness.get_by_label("Monokai").scroll_to_me();
+    harness.run_ok();
     harness.get_by_label("Monokai").click();
     harness.run_ok();
     for color in harness.get_all_by_role(Role::ColorWell) {
@@ -2498,6 +2500,8 @@ fn selected_theme_colors_can_be_edited_and_saved_as_a_named_copy() {
     let mut restarted = harness_sized(&dir, [1000.0, 640.0]);
     open_preferences(&mut restarted);
     restarted.get_by_value("Monokai blue").click();
+    restarted.run_ok();
+    restarted.get_by_label("Monokai").scroll_to_me();
     restarted.run_ok();
     restarted.get_by_label("Monokai").click();
     restarted.run_ok();
@@ -2875,6 +2879,8 @@ fn preferences_stay_usable_in_a_short_window() {
         show_page(&mut harness, "Appearance");
         harness.get_by_value("Snekkie Dark").click();
         harness.run_ok();
+        harness.get_by_label("Monokai").scroll_to_me();
+        harness.run_ok();
         harness.get_by_label("Monokai").click();
         harness.run_ok();
         harness.get_by_label("Save changes").click();
@@ -2912,6 +2918,8 @@ fn preferences_sections_save_together_and_cancel_discards_every_section() {
         open_preferences(&mut app);
         // Theme selection must work on the first opening click.
         app.get_by_value("Snekkie Dark").click();
+        app.run_ok();
+        app.get_by_label("Monokai").scroll_to_me();
         app.run_ok();
         app.get_by_label("Monokai").click();
         app.run_ok();

@@ -73,6 +73,8 @@ impl ProfileTransfer {
                 ui.checkbox(selected, &profile.name);
                 let destination = if profile.kind().is_network() {
                     format!("{}:{}", profile.host, profile.port)
+                } else if profile.kind() == crate::profiles::Kind::Local {
+                    crate::transport::local::command_line(profile)
                 } else {
                     format!("{} / {} baud", profile.device, profile.baud)
                 };

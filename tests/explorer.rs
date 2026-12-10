@@ -1585,6 +1585,31 @@ fn an_explorer_follows_the_color_of_the_session_it_came_from() {
     assert_eq!(app.state().explorer_colors(), [green, green]);
 }
 
+#[test]
+fn agents_see_local_shell_tabs_only_when_the_user_allows_it() {
+    use snekkie::settings::{AppSettings, SettingsStore};
+    for allowed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        SettingsStore::new(dir.path().join("settings.json"))
+            .save(&AppSettings {
+                agent_access: true,
+                agent_local_shells: allowed,
+                check_for_updates: false,
+                ..Default::default()
+            })
+            .unwrap();
+        let mcp = dir.path().join(snekkie::mcp::FILE_NAME);
+        let mut app = app_harness(&dir);
+        let ctx = app.ctx.clone();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let profile = Profile { name: "here".into(), kind: "local".into(), device: shell.into(), ..Profile::default() };
+        app.state_mut().open_session(&ctx, profile);
+        app.run_steps(4);
+        let (text, _) = snekkie::mcp::forward(&mcp, "Test", "list_sessions", &serde_json::json!({})).unwrap();
+        assert_eq!(text.contains("Local shell"), allowed, "{text}");
+    }
+}
+
 /// Renders docs/media/file-explorer.png for the README. Run with
 /// `cargo test --release --test explorer readme_screenshot -- --ignored`.
 #[test]

@@ -547,9 +547,13 @@ impl SnekkieApp {
     }
 
     /// Serial tabs and unsaved sessions take their name from the device
-    /// prompt; saved sessions keep the name the user gave them.
+    /// prompt; saved sessions keep the name the user gave them. Local shells
+    /// keep theirs, since a shell prompt is a folder, not a device name.
     fn names_from_prompt(&self, tab: &Tab) -> bool {
         let profile = &tab.session.profile;
+        if profile.kind() == Kind::Local {
+            return false;
+        }
         profile.kind() == Kind::Serial
             || self.store.get(&profile.name).is_none_or(|saved| !same_destination(saved, profile))
     }
@@ -1854,7 +1858,13 @@ impl SnekkieApp {
             return;
         };
         agents.sync_asking(asking);
-        let sessions: Vec<&Session> = self.tabs.iter().map(|tab| &tab.session).collect();
+        // Local shells run on this computer, so agents see them only with their own opt-in.
+        let sessions: Vec<&Session> = self
+            .tabs
+            .iter()
+            .map(|tab| &tab.session)
+            .filter(|session| session.profile.kind() != Kind::Local || self.settings.agent_local_shells)
+            .collect();
         agents.sync_files(self.settings.agent_file_access, self.explorers.iter().map(ExplorerTab::agent_entry));
         agents.sync(self.active_index().map(|index| self.tabs[index].session.id), &sessions);
         self.agent_activity = agents.activity();
@@ -3831,7 +3841,7 @@ impl SnekkieApp {
                 self.explorer_editor.lock().clone_from(&self.settings.explorer_editor);
                 if enabling_offline {
                     for tab in &self.tabs {
-                        if tab.session.profile.kind() != Kind::Serial {
+                        if tab.session.profile.kind().is_network() {
                             tab.session.shutdown();
                         }
                     }
@@ -4556,6 +4566,10 @@ fn same_destination(a: &Profile, b: &Profile) -> bool {
     a.kind() == b.kind()
         && if a.kind() == Kind::Serial {
             a.device.trim() == b.device.trim()
+        } else if a.kind() == Kind::Local {
+            a.device.trim() == b.device.trim()
+                && a.host.trim() == b.host.trim()
+                && a.explorer_local.trim() == b.explorer_local.trim()
         } else {
             a.host.trim() == b.host.trim() && a.port == b.port
         }

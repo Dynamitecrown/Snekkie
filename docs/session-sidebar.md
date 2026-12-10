@@ -49,6 +49,10 @@ Saved-session action buttons stack when the sidebar or theme font is too narrow 
 - Network **Keepalive** is under **Advanced**. It retains its existing value and defaults; serial sessions do not show this option.
 - Serial sessions have **Enter sends** under **Advanced**: **CR** (the default), **LF** or **CR+LF**. It applies to Enter, pastes and snippets. **Treat received LF as CR+LF** (off by default) fixes output that steps down without returning to the left edge. Both are saved with the profile and included in exports; PuTTY's "Implicit CR in every LF" setting imports as the second.
 
+## Local shells
+
+Choose **Local shell** as the session type to open a terminal on this computer in a tab. **Shell** offers Command Prompt, Windows PowerShell, PowerShell 7 and WSL on Windows when installed, or your login shell on Linux and macOS. **Program**, **Arguments** and **Start in** run any other console program in a chosen folder; leave them empty for your default shell. When the program exits, the tab stays open and shows its exit code. Local shells are not offered in the Flatpak build.
+
 ## Check port
 
 Right-click a saved SSH, Telnet or raw TCP session and choose **Check port**. Snekkie tries one TCP connection to its host and port, with a 3 second timeout, and shows the result in the status bar: open (with the time in milliseconds), refused, or timed out. It runs only when you ask and never pings. In offline mode the usual approval applies to hostnames and public addresses.

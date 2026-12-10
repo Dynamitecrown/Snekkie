@@ -115,6 +115,8 @@ The tab glows even when you are looking at another tab, so you can see which ses
 
 ## Safety
 
+- Agents don't see local shell tabs unless you also tick **Let agents use local shell tabs** under **Preferences → Network**. With it on, anything an agent sends to such a tab runs on this computer as you.
+
 - With file tools on, an agent can read any file your account can on this computer and send it to a server, or save files here. It can also delete files on the server with no undo, and Snekkie doesn't ask first. Only turn them on for agents you trust, and use your agent's own approval settings.
 - A file on a server may contain text written to mislead an agent. Treat what an agent does after reading one with the same care.
 - Commands run on real equipment, exactly as if you typed them. Review what the agent proposes, especially in configuration mode, and use your agent's own approval settings for tool calls.

@@ -16,7 +16,7 @@ Written in Rust for Windows, Linux and macOS.
 [Linux & macOS](#linux-and-macos) ·
 [All downloads](https://github.com/Dynamitecrown/Snekkie/releases/latest) ·
 [Documentation](docs/README.md) ·
-[Release notes](docs/releases/2.10.0.md)
+[Release notes](docs/releases/2.10.1.md)
 
 <img src="docs/media/typing.gif" alt="Typing show commands into a Cisco switch with syntax highlighting" width="100%">
 
@@ -24,7 +24,7 @@ Written in Rust for Windows, Linux and macOS.
 
 ## Why Snekkie?
 
-- **Every console in one window.** SSH, Telnet, raw TCP and serial, each in its own tab, side by side when you need them.
+- **Every console in one window.** SSH, Telnet, raw TCP, serial and local shells, each in its own tab, side by side when you need them.
 - **Made for network gear.** Device-aware highlighting for 8 vendor platforms, `--More--` paging, prompt and CLI-mode detection, break signals and safe multiline pastes.
 - **Files without another app.** A built-in SFTP/SCP file explorer that reuses your SSH login.
 - **Private by default.** No stored passwords, no telemetry, optional offline mode, and everything saved as plain JSON on your computer.
@@ -119,6 +119,7 @@ Save templates with `{{placeholders}}`, fill them in, and review the final comma
 <summary><b>Connections</b></summary>
 
 - **SSH** with passwords, private keys, your SSH agent and `known_hosts` checking. One-time codes and other MFA prompts open a dialog.
+- **Local shells:** Command Prompt, PowerShell, WSL or your login shell in a tab, or any console program with its own arguments and start folder. Not in the Flatpak build.
 - **Jump hosts** (ProxyJump), chains of up to 5, each hop with its own password and host key. See [Jump hosts](docs/jump-hosts.md).
 - **Tunnels:** local, remote and dynamic (SOCKS5) port forwards per session, shown in the status bar. See [Tunnels](docs/tunnels.md).
 - **Serial consoles** with USB details, baud, parity, stop bits and flow control per profile. **Ctrl+Shift+B** sends a break on serial and Telnet.
@@ -166,7 +167,7 @@ Let a local AI agent such as Claude Code, Claude Desktop or OpenAI Codex work in
 
 - **Off by default**; turn it on under **Preferences → Network**.
 - Agents can't open or close sessions and never see your passwords. Snekkie listens only on 127.0.0.1 with a fresh token.
-- File access is a separate opt-in.
+- File access and local shell tabs are separate opt-ins.
 - Tabs glow cyan while an agent reads and amber while it types, and everything it types is shown and logged.
 
 See [AI agent access](docs/ai-agents.md).

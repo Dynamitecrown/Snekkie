@@ -19,7 +19,7 @@ use crate::terminal::paging::{AutoPager, PROMPT_WAIT};
 use crate::transport::ssh::{Credentials, HostKeyAsker, PromptAsker};
 use crate::transport::transfer::{self, Direction, Progress};
 use crate::transport::tunnel::TunnelStatus;
-use crate::transport::{Command, Link, Sink, serial, ssh, tcp};
+use crate::transport::{Command, Link, Sink, local, serial, ssh, tcp};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -469,6 +469,7 @@ impl Session {
         };
         let link = match self.profile.kind() {
             Kind::Serial => serial::start(self.profile.clone(), sink),
+            Kind::Local => local::start(self.profile.clone(), size, sink),
             Kind::Telnet | Kind::Raw => {
                 tcp::start_with_access(cx.runtime, self.profile.clone(), size, sink, cx.network)
             }
@@ -547,14 +548,20 @@ impl Session {
     }
 
     fn resolve_log_path(profile: &Profile, id: u64) -> std::path::PathBuf {
-        crate::logging::resolved_path(
-            profile.log_path.trim(),
-            if profile.kind() == Kind::Serial { &profile.device } else { &profile.host },
-        )
-        .as_os_str()
-        .to_string_lossy()
-        .replace("{session}", &format!("{}-{}", std::process::id(), id))
-        .into()
+        let program;
+        let target = match profile.kind() {
+            Kind::Serial => &profile.device,
+            Kind::Local => {
+                program = local::program_name(profile);
+                &program
+            }
+            _ => &profile.host,
+        };
+        crate::logging::resolved_path(profile.log_path.trim(), target)
+            .as_os_str()
+            .to_string_lossy()
+            .replace("{session}", &format!("{}-{}", std::process::id(), id))
+            .into()
     }
 
     pub fn private_input(&self) -> bool {
@@ -657,7 +664,7 @@ impl Session {
 
     pub fn send_break(&self) {
         match (self.profile.kind(), self.state()) {
-            (Kind::Ssh | Kind::Sftp | Kind::Raw, _) => {
+            (Kind::Ssh | Kind::Sftp | Kind::Raw | Kind::Local, _) => {
                 let text = format!("{} sessions do not support break", self.profile.kind().label());
                 self.shared.notify(NoticeLevel::Warning, text);
             }
@@ -740,6 +747,7 @@ impl Session {
             Kind::Ssh | Kind::Sftp => ssh::description(&self.profile),
             Kind::Telnet | Kind::Raw => tcp::description(&self.profile),
             Kind::Serial => serial::description(&self.profile),
+            Kind::Local => local::description(&self.profile),
         }
     }
 

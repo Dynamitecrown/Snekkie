@@ -10,6 +10,7 @@ use crate::profiles::{self, Auth, Kind, LocalEcho, Profile, ProfileStore, Tunnel
 use crate::settings::AppSettings;
 use crate::terminal::highlight::{syntax_label, syntax_options};
 use crate::terminal::keys::{Backspace, EnterSends};
+use crate::transport::local;
 use crate::transport::serial::{self, BAUD_RATES, DATA_BITS, PARITIES, PortInfo, STOP_BITS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,13 +18,18 @@ enum Page {
     /// Host and port, plus login details for SSH.
     Network,
     Serial,
+    Local,
     Advanced,
 }
 
 impl Page {
     /// The page with a session type's own settings.
     fn for_kind(kind: Kind) -> Page {
-        if kind == Kind::Serial { Page::Serial } else { Page::Network }
+        match kind {
+            Kind::Serial => Page::Serial,
+            Kind::Local => Page::Local,
+            _ => Page::Network,
+        }
     }
 }
 
@@ -210,7 +216,10 @@ impl Sidebar {
 
     pub fn refresh_ports(&mut self) {
         self.ports = (self.list_ports)();
-        self.draft.device = auto_select(&self.draft.device, &self.ports);
+        // A local shell keeps its program in `device`; only serial picks a cable.
+        if self.draft.kind() == Kind::Serial {
+            self.draft.device = auto_select(&self.draft.device, &self.ports);
+        }
     }
 
     pub fn set_device(&mut self, device: String) {
@@ -238,7 +247,16 @@ impl Sidebar {
         if usual && let Some(port) = kind.default_port() {
             self.draft.port = port;
         }
+        // Local keeps its program and arguments in device and host, which
+        // mean a port and a hostname to every other type.
+        if (kind == Kind::Local) != (self.draft.kind() == Kind::Local) {
+            self.draft.host.clear();
+            self.draft.device.clear();
+        }
         self.draft.set_kind(kind);
+        if kind == Kind::Serial {
+            self.draft.device = auto_select(&self.draft.device, &self.ports);
+        }
         self.page = Page::for_kind(kind);
     }
 
@@ -253,6 +271,7 @@ impl Sidebar {
             let host = profile.host.trim();
             profile.name = match kind {
                 Kind::Serial => profile.device.trim().to_string(),
+                Kind::Local => local::program_name(&profile),
                 // A shell on the same host would otherwise take the same name.
                 Kind::Sftp if !host.is_empty() && profile.port == 22 => format!("{host} SFTP"),
                 Kind::Sftp if !host.is_empty() => format!("{host}:{} SFTP", profile.port),
@@ -346,7 +365,7 @@ impl Sidebar {
                 .truncate()
                 .selected_text(kind.label())
                 .show_ui(ui, |ui| {
-                    for option in Kind::ALL {
+                    for option in Kind::ALL.into_iter().filter(|k| *k != Kind::Local || local::available()) {
                         ui.selectable_value(&mut kind, option, option.label());
                     }
                 })
@@ -386,6 +405,7 @@ impl Sidebar {
             match self.page {
                 Page::Network => self.network_page(ui, actions),
                 Page::Serial => self.serial_page(ui, actions),
+                Page::Local => self.local_page(ui),
                 Page::Advanced => self.advanced_page(ui, store, monospace_fonts, actions),
             }
         });
@@ -555,6 +575,44 @@ impl Sidebar {
                 .then(|| actions.push(Action::BrowseKey));
             });
         }
+    }
+
+    fn local_page(&mut self, ui: &mut Ui) {
+        row(ui, "Shell", |ui| {
+            let shells = local::default_shells();
+            let current = shells
+                .iter()
+                .find(|(_, program, args)| *program == self.draft.device.trim() && *args == self.draft.host.trim());
+            let selected = match (current, self.draft.device.trim()) {
+                (Some((label, ..)), _) => (*label).to_string(),
+                (None, "") => "Default shell".into(),
+                (None, _) => "Custom".into(),
+            };
+            ComboBox::from_id_salt("local_shell")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(self.draft.device.trim().is_empty(), "Default shell").clicked() {
+                        self.draft.device.clear();
+                        self.draft.host.clear();
+                    }
+                    for (label, program, args) in shells {
+                        if ui
+                            .selectable_label(current.is_some_and(|c| c.1 == *program && c.2 == *args), *label)
+                            .clicked()
+                        {
+                            self.draft.device.clone_from(program);
+                            self.draft.host.clone_from(args);
+                        }
+                    }
+                });
+        });
+        let width = ui.available_width() - LABEL_WIDTH - ui.spacing().item_spacing.x;
+        row(ui, "Program", |ui| ui.add(text_field(&mut self.draft.device, "default shell", width)));
+        row(ui, "Arguments", |ui| ui.add(text_field(&mut self.draft.host, "none", width)));
+        row(ui, "Start in", |ui| ui.add(text_field(&mut self.draft.explorer_local, "home folder", width)))
+            .on_hover_text("The folder the shell starts in. Empty: the shell's own default.");
     }
 
     fn serial_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -911,6 +969,8 @@ impl Sidebar {
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                     let endpoint = if profile.kind() == Kind::Serial {
                         format!("{} · {} baud", profile.device, profile.baud)
+                    } else if profile.kind() == Kind::Local {
+                        local::command_line(profile)
                     } else {
                         format!("{}:{}", profile.host, profile.port)
                     };
@@ -972,6 +1032,8 @@ impl Sidebar {
             profile.kind().label(),
             if profile.kind() == Kind::Serial {
                 profile.device.clone()
+            } else if profile.kind() == Kind::Local {
+                local::command_line(profile)
             } else {
                 format!("{}:{}", profile.host, profile.port)
             },
@@ -1214,6 +1276,12 @@ fn destination(profile: &Profile) -> (Kind, String, u16) {
     let kind = profile.kind();
     if kind == Kind::Serial {
         (kind, profile.device.trim().to_string(), 0)
+    } else if kind == Kind::Local {
+        let place = [profile.device.trim(), profile.host.trim(), profile.explorer_local.trim()].join(
+            "
+",
+        );
+        (kind, place, 0)
     } else {
         (kind, profile.host.trim().to_string(), profile.port)
     }
@@ -1651,6 +1719,40 @@ mod tests {
         });
         assert_eq!(sidebar.collect().name, "core");
         assert_eq!(sidebar.draft.device, "COM10");
+    }
+
+    #[test]
+    fn local_shells_need_nothing_and_are_named_and_told_apart_by_program() {
+        let settings = AppSettings::default();
+        let mut sidebar = Sidebar::with_port_lister(&settings, two_cables);
+        sidebar.set_kind(Kind::Local);
+        assert_eq!(sidebar.page, Page::Local);
+        assert!(validate(&sidebar.collect()).is_ok());
+        assert_eq!(sidebar.collect().name, "Shell");
+        sidebar.draft.device = "C:/Program Files/PowerShell/7/pwsh.exe".into();
+        assert_eq!(sidebar.collect().name, "pwsh");
+        let pwsh = sidebar.collect();
+        let mut other_folder = pwsh.clone();
+        other_folder.explorer_local = "C:/work".into();
+        assert_ne!(destination(&pwsh), destination(&other_folder));
+        assert_eq!(destination(&pwsh), destination(&pwsh.clone()));
+    }
+
+    #[test]
+    fn a_lone_cable_and_other_types_never_leak_into_a_local_shell() {
+        let settings = AppSettings::default();
+        let one_cable = || vec![port("COM3", "")];
+        let mut sidebar = Sidebar::with_port_lister(&settings, one_cable);
+        assert_eq!(sidebar.draft.device, "COM3");
+        sidebar.set_kind(Kind::Local);
+        assert_eq!(sidebar.draft.device, "");
+        sidebar.load(Profile { name: "Shell".into(), kind: "local".into(), ..Profile::default() });
+        assert_eq!(sidebar.draft.device, "", "a default-shell profile stays default");
+        sidebar.draft.host = "-NoLogo".into();
+        sidebar.set_kind(Kind::Ssh);
+        assert_eq!(sidebar.draft.host, "", "shell arguments are not a hostname");
+        sidebar.set_kind(Kind::Serial);
+        assert_eq!(sidebar.draft.device, "COM3");
     }
 
     #[test]

@@ -441,6 +441,13 @@ impl Preferences {
             "Agents can read, write and delete files on servers through SSH and file explorer tabs, and copy files to \
              and from this computer. Off by default.",
         );
+        ui.add_enabled(
+            self.settings.agent_access,
+            egui::Checkbox::new(&mut self.settings.agent_local_shells, "Let agents use local shell tabs"),
+        )
+        .on_hover_text(
+            "Agents can see and type into Command Prompt, PowerShell and other local shell tabs. Anything they send runs on this computer as you. Off by default.",
+        );
         agent_animations_checkbox(ui, &mut self.settings.agent_animations);
         ui.add(
             egui::Label::new(

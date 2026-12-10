@@ -295,6 +295,9 @@ pub struct AppSettings {
     /// Agents may also transfer and change files, on servers and this computer.
     #[serde(deserialize_with = "lenient")]
     pub agent_file_access: bool,
+    /// Agents may also see and type into local shell tabs, which run on this computer.
+    #[serde(deserialize_with = "lenient")]
+    pub agent_local_shells: bool,
     /// Glow, sweep and pulse while an agent reads or types; off holds the cues steady.
     #[serde(deserialize_with = "lenient_right_click_paste")]
     pub agent_animations: bool,
@@ -376,6 +379,7 @@ impl Default for AppSettings {
             offline_mode: false,
             agent_access: false,
             agent_file_access: false,
+            agent_local_shells: false,
             agent_animations: true,
             explorer_show_hidden: true,
             explorer_editor: String::new(),
@@ -726,14 +730,16 @@ impl AppSettings {
         self.theme_named(&self.theme)
     }
 
-    /// Built-in presets first, then the user's own, then Custom.
+    /// Built-in presets and the user's own in alphabetical order, then Custom.
     pub fn theme_names(&self) -> Vec<String> {
-        THEMES
+        let mut names: Vec<String> = THEMES
             .iter()
             .map(|(n, _)| n.to_string())
             .chain(self.saved_themes.keys().filter(|n| !is_builtin(n) && *n != "Custom").cloned())
-            .chain(std::iter::once("Custom".to_string()))
-            .collect()
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        names.push("Custom".into());
+        names
     }
 }
 
@@ -930,6 +936,10 @@ mod tests {
         assert!(settings.check_for_updates);
         assert_eq!(settings.theme_names().last().unwrap(), "Custom");
         assert!(settings.theme_names().contains(&"Mine".to_string()));
+        let names = settings.theme_names();
+        let listed = &names[..names.len() - 1];
+        assert!(listed.is_sorted_by_key(|n| n.to_lowercase()), "{listed:?}");
+        assert_eq!(listed.first().unwrap(), "Amber Super");
     }
 
     #[test]
