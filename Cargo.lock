@@ -4533,6 +4533,7 @@ dependencies = [
  "ring",
  "russh",
  "russh-sftp",
+ "rustix-openpty",
  "semver",
  "serde",
  "serde_json",

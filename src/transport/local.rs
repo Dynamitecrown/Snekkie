@@ -160,6 +160,23 @@ fn options(profile: &Profile) -> Options {
     options
 }
 
+/// Open the pseudo-terminal and start the program in it. On Linux and macOS
+/// this also returns a copy of the program's end of the terminal: macOS
+/// discards output nobody has read yet once the last copy closes, so a
+/// program that prints and exits at once would otherwise show nothing.
+#[cfg(not(windows))]
+fn open(options: &Options, size: WindowSize) -> std::io::Result<(Pty, Option<std::os::fd::OwnedFd>)> {
+    use tty::ToWinsize;
+    let pair = rustix_openpty::openpty(None, Some(&size.to_winsize()))?;
+    let child_end = pair.user.try_clone()?;
+    Ok((tty::from_fd(options, 0, pair.controller, pair.user)?, Some(child_end)))
+}
+
+#[cfg(windows)]
+fn open(options: &Options, size: WindowSize) -> std::io::Result<(Pty, Option<()>)> {
+    Ok((tty::new(options, size, 0)?, None))
+}
+
 /// Start the shell on its own thread. `size` is the terminal's (columns, lines).
 pub fn start(profile: Profile, size: (u16, u16), sink: Arc<dyn Sink>) -> Link {
     let (link, commands) = Link::new();
@@ -175,8 +192,9 @@ pub fn start(profile: Profile, size: (u16, u16), sink: Arc<dyn Sink>) -> Link {
                 sink.closed(Some(format!("Folder not found: {folder}")));
                 return;
             }
-            match tty::new(&options(&profile), window_size(size), 0) {
-                Ok(pty) => {
+            match open(&options(&profile), window_size(size)) {
+                // `_child_end` lives until the output is drained after the exit.
+                Ok((pty, _child_end)) => {
                     sink.connected();
                     let reason = run(pty, commands, sink.as_ref());
                     sink.closed(reason);

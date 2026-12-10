@@ -35,6 +35,9 @@ semver = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 russh-sftp = "3"
 
+[target.'cfg(unix)'.dependencies]
+rustix-openpty = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
 
