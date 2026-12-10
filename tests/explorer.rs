@@ -1584,3 +1584,45 @@ fn an_explorer_follows_the_color_of_the_session_it_came_from() {
     app_until(&mut app, "the tab to close", |h| !h.state().workspace_titles().contains(&"shell".to_string()));
     assert_eq!(app.state().explorer_colors(), [green, green]);
 }
+
+/// Renders docs/media/file-explorer.png for the README. Run with
+/// `cargo test --release --test explorer readme_screenshot -- --ignored`.
+#[test]
+#[ignore]
+fn readme_screenshot() {
+    let s = server(true);
+    // Folders on this mock server always date from 1970, so the server side shows files only.
+    let files = [
+        ("core-sw1.cfg", 18_400),
+        ("core-sw2.cfg", 18_150),
+        ("dist-sw1.cfg", 12_900),
+        ("edge-fw1.conf", 41_200),
+        ("ntp.conf", 900),
+        ("snmpd.conf", 2_300),
+        ("syslog-2026-12-08.log", 254_000),
+    ];
+    for (i, (name, size)) in files.into_iter().enumerate() {
+        let mtime = 1_796_000_000 + i as u32 * 7_340;
+        s.put(&format!("{HOME}/{name}"), Node::File { data: vec![b'x'; size], mode: 0o640, mtime });
+    }
+    // A local folder whose path names nobody's account.
+    let local = std::env::current_dir().unwrap().join("target").join("readme-media").join("Network");
+    let _ = std::fs::remove_dir_all(&local);
+    std::fs::create_dir_all(local.join("templates")).unwrap();
+    for (name, size) in [("ios-upgrade-17.12.bin", 600_000), ("site-survey.pdf", 90_000), ("vlan-plan.xlsx", 30_000)] {
+        std::fs::write(local.join(name), vec![b'x'; size]).unwrap();
+    }
+    let mut profile = s.profile();
+    profile.explorer_local = local.to_string_lossy().into_owned();
+    let mut harness = tab_harness(&s, profile);
+    settle(&mut harness, "both lists", |h| shows(h, "core-sw1.cfg") && shows(h, "vlan-plan.xlsx"));
+    harness.get_by_label("core-sw1.cfg").click();
+    harness.run_steps(2);
+    harness.get_by_label("⬅ Download").click();
+    settle(&mut harness, "the download", |_| local.join("core-sw1.cfg").exists());
+    harness.run_steps(10);
+    harness.get_by_label("ntp.conf").click();
+    harness.run_steps(4);
+    std::fs::create_dir_all("docs/media").unwrap();
+    harness.render().unwrap().save("docs/media/file-explorer.png").unwrap();
+}
