@@ -14,7 +14,7 @@ categories = ["command-line-utilities", "network-programming"]
 eframe = { version = "0.36", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11", "accesskit", "links"] }
 egui = "0.36"
 alacritty_terminal = "0.26"
-russh = { version = "0.63", default-features = false, features = ["ring", "rsa", "flate2", "des"] }
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2", "des"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util", "fs"] }
 serialport = { version = "4.10", default-features = false, features = ["usbportinfo-location"] }
 serde = { version = "1", features = ["derive"] }
