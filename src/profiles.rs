@@ -4,9 +4,9 @@
 //! format the Python releases wrote, so an existing sessions.json loads
 //! unchanged. Passwords are deliberately *not* stored.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -290,6 +290,8 @@ pub struct Profile {
     /// Unix seconds of the last change, so the newer copy wins a sync.
     #[serde(deserialize_with = "lenient")]
     pub changed: i64,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Profile {
@@ -332,6 +334,7 @@ impl Default for Profile {
             device_syntax: "none".into(),
             sync_id: String::new(),
             changed: 0,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -758,6 +761,7 @@ fn imported_profile(value: &serde_json::Value) -> Result<(Profile, Vec<String>),
     // An import is a new session here, whatever ids the file carried.
     profile.sync_id.clear();
     profile.changed = 0;
+    profile.extra.clear();
     profile.name = name.into();
     if profile.kind().is_network() {
         profile.host = profile.host.trim().into();
@@ -880,6 +884,7 @@ pub fn merge_import(existing: &[Profile], incoming: impl IntoIterator<Item = Pro
     let mut renamed = std::collections::HashMap::new();
     let mut seen = HashSet::new();
     for mut profile in incoming {
+        profile.extra.clear();
         let original = profile.name.clone();
         let mut suffix = 1;
         while !names.insert(profile.name.to_lowercase()) {
@@ -904,14 +909,6 @@ pub fn merge_import(existing: &[Profile], incoming: impl IntoIterator<Item = Pro
 
 fn same_content(a: &Profile, b: &Profile) -> bool {
     Profile { changed: 0, ..a.clone() } == Profile { changed: 0, ..b.clone() }
-}
-
-#[derive(Serialize, Deserialize)]
-struct SessionsFile {
-    #[serde(default)]
-    version: u32,
-    #[serde(default)]
-    sessions: Vec<serde_json::Value>,
 }
 
 /// How deep folders can nest, and how long one name can be.
@@ -987,6 +984,7 @@ fn without_folder(path: &str, folder: &str) -> String {
 /// Ordered collection of profiles, persisted to sessions.json.
 pub struct ProfileStore {
     pub path: PathBuf,
+    pub load_error: Option<String>,
     pub profiles: Vec<Profile>,
     /// Folders with no session in them yet. See [`ProfileStore::folders`].
     pub(crate) folders: Vec<String>,
@@ -1001,6 +999,7 @@ impl ProfileStore {
     pub fn open(path: PathBuf) -> Self {
         let mut store = ProfileStore {
             path,
+            load_error: None,
             profiles: Vec::new(),
             folders: Vec::new(),
             collapsed: Vec::new(),
@@ -1019,6 +1018,7 @@ impl ProfileStore {
     pub fn with_profiles(path: PathBuf, profiles: Vec<Profile>) -> Self {
         ProfileStore {
             path,
+            load_error: None,
             profiles,
             folders: Vec::new(),
             collapsed: Vec::new(),
@@ -1028,31 +1028,74 @@ impl ProfileStore {
     }
 
     pub fn load(&mut self) {
-        self.profiles = read_profiles(&self.path);
-        // Read apart from the sessions, so a bad list can't cost anyone those.
-        let file =
-            fs::read_to_string(&self.path).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-        let list = |key: &str| -> Vec<String> {
-            let values = file.as_ref().and_then(|file| file.get(key)).and_then(serde_json::Value::as_array);
-            values
-                .into_iter()
+        *self = Self::with_profiles(self.path.clone(), Vec::new());
+        let source = match fs::read(&self.path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                self.load_error = Some(format!("Could not load sessions from {}: {error}", self.path.display()));
+                return;
+            }
+        };
+        let file: serde_json::Value = match serde_json::from_slice(&source) {
+            Ok(file) => file,
+            Err(error) => {
+                self.load_error = Some(format!("Could not load sessions from {}: {error}", self.path.display()));
+                return;
+            }
+        };
+        let rows = file.get("sessions").and_then(|v| v.as_array());
+        let mut damaged = rows.is_none() || file.get("version").is_some_and(|v| v.as_u64() != Some(1));
+        let mut corrected = false;
+        for row in rows.into_iter().flatten() {
+            match serde_json::from_value::<Profile>(row.clone()) {
+                Ok(profile) => {
+                    // Lenient fields can substitute defaults even when the row parsed.
+                    corrected |= !retains_fields(row, &serde_json::json!(&profile));
+                    self.profiles.push(profile.sanitize());
+                }
+                Err(_) => damaged = true,
+            }
+        }
+        let mut folders = |key: &str| {
+            let Some(list) = file.get(key) else { return Vec::new() };
+            let rows = list.as_array();
+            damaged |= rows.is_none_or(|rows| rows.iter().any(|v| !v.is_string()));
+            rows.into_iter()
                 .flatten()
-                .filter_map(serde_json::Value::as_str)
+                .filter_map(|v| v.as_str())
                 .map(normalize_folder)
-                .filter(|path| !path.is_empty())
+                .filter(|p| !p.is_empty())
                 .collect()
         };
-        self.folders = list("folders");
-        self.collapsed = list("collapsed_folders");
-        self.deleted = file
-            .as_ref()
-            .and_then(|file| file.get("deleted"))
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
-            .unwrap_or_default();
+        self.folders = folders("folders");
+        self.collapsed = folders("collapsed_folders");
+        if let Some(value) = file.get("deleted") {
+            match serde_json::from_value(value.clone()) {
+                Ok(deleted) => self.deleted = deleted,
+                Err(_) => damaged = true,
+            }
+        }
+        if damaged {
+            self.load_error = Some(format!(
+                "Could not load all sessions data from {}. Repair the file and reload before syncing.",
+                self.path.display()
+            ));
+        }
         self.saved = self.profiles.clone();
+        if self.load_error.is_none()
+            && corrected
+            && let Err(error) = backup_before_normalizing(&self.path)
+        {
+            self.load_error =
+                Some(format!("Could not back up corrected sessions from {}: {error}", self.path.display()));
+        }
         // Sessions from before sync get their ids once, so they stay the same.
-        if self.profiles.iter().any(|p| p.sync_id.is_empty()) {
-            let _ = self.save();
+        if self.load_error.is_none()
+            && (corrected || self.profiles.iter().any(|p| p.sync_id.is_empty()))
+            && let Err(error) = self.save()
+        {
+            self.load_error = Some(format!("Could not save session sync IDs: {error}"));
         }
     }
 
@@ -1068,28 +1111,33 @@ impl ProfileStore {
             }
             let before = self.saved.iter().find(|old| old.sync_id == profile.sync_id);
             let edited = before.is_some_and(|old| old.changed == profile.changed && !same_content(old, profile));
-            if edited || (before.is_none() && profile.changed == 0) {
+            if edited {
+                profile.changed = crate::sync::edit_time(now, profile.changed).map_err(std::io::Error::other)?;
+            } else if before.is_none() && profile.changed == 0 {
                 profile.changed = now;
             }
         }
+        let mut deleted = self.deleted.clone();
         for old in &self.saved {
-            if !old.sync_id.is_empty()
-                && !ids.contains(&old.sync_id)
-                && !self.deleted.iter().any(|t| t.id == old.sync_id)
-            {
-                self.deleted.push(crate::sync::Tombstone { id: old.sync_id.clone(), at: now });
+            if !old.sync_id.is_empty() && !ids.contains(&old.sync_id) && !deleted.iter().any(|t| t.id == old.sync_id) {
+                deleted.push(crate::sync::Tombstone { id: old.sync_id.clone(), at: now.max(old.changed) });
             }
         }
-        crate::sync::prune(&mut self.deleted, now);
+        crate::sync::prune(&mut deleted, now);
+        self.write(deleted)
+    }
+
+    pub(crate) fn write(&mut self, deleted: Vec<crate::sync::Tombstone>) -> std::io::Result<()> {
         let payload = serde_json::json!({
             "version": 1,
             "sessions": self.profiles,
             "folders": self.folders(),
             "collapsed_folders": self.collapsed,
-            "deleted": self.deleted,
+            "deleted": deleted,
         });
         let text = serde_json::to_string_pretty(&payload).map_err(std::io::Error::other)?;
         config::write_atomic(&self.path, &text)?;
+        self.deleted = deleted;
         self.saved = self.profiles.clone();
         Ok(())
     }
@@ -1100,23 +1148,24 @@ impl ProfileStore {
 
     /// Insert or overwrite by name, then persist.
     pub fn put(&mut self, profile: Profile) -> std::io::Result<()> {
-        if let Some(existing) = self.profiles.iter_mut().find(|p| p.name == profile.name) {
-            // An edit keeps the session's sync identity, whatever the form held.
-            let (sync_id, changed) = (existing.sync_id.clone(), existing.changed);
-            *existing = Profile { sync_id, changed, ..profile };
-        } else {
-            self.profiles.push(profile);
-            self.profiles.sort_by_key(|p| p.name.to_lowercase());
-        }
-        self.save()
+        self.change(|store| {
+            if let Some(existing) = store.profiles.iter_mut().find(|p| p.name == profile.name) {
+                // An edit keeps the session's sync identity, whatever the form held.
+                let (sync_id, changed) = (existing.sync_id.clone(), existing.changed);
+                *existing = Profile { sync_id, changed, extra: std::mem::take(&mut existing.extra), ..profile };
+            } else {
+                // Saving under a new name makes a separate session.
+                store.profiles.push(Profile { sync_id: String::new(), changed: 0, ..profile });
+                store.profiles.sort_by_key(|p| p.name.to_lowercase());
+            }
+        })
     }
 
     pub fn remove(&mut self, name: &str) -> std::io::Result<()> {
-        // A folder outlives its last session.
-        self.folders = self.folders();
-        let before = self.profiles.len();
-        self.profiles.retain(|p| p.name != name);
-        if self.profiles.len() != before { self.save() } else { Ok(()) }
+        if self.get(name).is_none() {
+            return Ok(());
+        }
+        self.change(|store| store.profiles.retain(|p| p.name != name))
     }
 
     /// Every folder, parents right before their children, ignoring case.
@@ -1240,18 +1289,25 @@ impl ProfileStore {
     }
 }
 
-fn read_profiles(path: &Path) -> Vec<Profile> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
+fn retains_fields(input: &serde_json::Value, loaded: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (input, loaded) {
+        (Value::Object(a), Value::Object(b)) => a.iter().all(|(k, v)| b.get(k).is_some_and(|w| retains_fields(v, w))),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(v, w)| retains_fields(v, w)),
+        (Value::Number(a), Value::Number(b)) if b.is_f64() => a.as_f64() == b.as_f64(),
+        _ => input == loaded,
+    }
+}
+
+fn backup_before_normalizing(path: &std::path::Path) -> std::io::Result<()> {
+    let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
+    let base = path.with_file_name(format!("{}.bak", name.to_string_lossy()));
+    let target = if base.is_file() {
+        path.with_file_name(format!("{}.bak-{}", name.to_string_lossy(), crate::sync::now()))
+    } else {
+        base
     };
-    let Ok(file) = serde_json::from_str::<SessionsFile>(&text) else {
-        return Vec::new();
-    };
-    file.sessions
-        .into_iter()
-        .filter_map(|value| serde_json::from_value::<Profile>(value).ok())
-        .map(Profile::sanitize)
-        .collect()
+    fs::copy(path, target).map(|_| ())
 }
 
 #[cfg(test)]
@@ -1331,6 +1387,56 @@ mod tests {
         let lab = store.get("lab").unwrap();
         assert_eq!(lab.port, 22);
         assert_eq!(lab.baud, 9600);
+    }
+
+    #[test]
+    fn corrected_values_are_backed_up_before_normalizing() {
+        let original = br#"{"version":1,"sessions":[{"name":"lab","log_format":"future","favorite":"yes"}]}"#;
+        let (dir, store) = store_with(std::str::from_utf8(original).unwrap());
+        assert!(store.load_error.is_none());
+        assert_eq!(fs::read(dir.path().join("sessions.json.bak")).unwrap(), original);
+        assert!(!store.get("lab").unwrap().favorite);
+        assert_eq!(store.get("lab").unwrap().log_format, "raw");
+
+        let reloaded = ProfileStore::open(store.path.clone());
+        assert!(reloaded.load_error.is_none());
+        let backups = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("sessions.json.bak"))
+            .count();
+        assert_eq!(backups, 1);
+    }
+
+    #[test]
+    fn damaged_files_still_block_without_backups() {
+        for input in [
+            "not json",
+            r#"{"version":1}"#,
+            r#"{"version":1,"sessions":{}}"#,
+            r#"{"version":1,"sessions":[null]}"#,
+            r#"{"version":2,"sessions":[]}"#,
+            r#"{"version":1,"sessions":[],"folders":"nope"}"#,
+            r#"{"version":1,"sessions":[],"collapsed_folders":[false]}"#,
+            r#"{"version":1,"sessions":[],"deleted":"nope"}"#,
+        ] {
+            let (dir, store) = store_with(input);
+            assert!(store.load_error.is_some(), "{input}");
+            assert!(!dir.path().join("sessions.json.bak").exists(), "{input}");
+        }
+    }
+
+    #[test]
+    fn failed_correction_backup_keeps_the_error_and_original() {
+        let original = br#"{"version":1,"sessions":[{"name":"lab","log_format":"future"}]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        fs::write(&path, original).unwrap();
+        fs::create_dir(path.with_file_name("sessions.json.bak")).unwrap();
+
+        let store = ProfileStore::open(path.clone());
+        assert!(store.load_error.is_some());
+        assert_eq!(fs::read(path).unwrap(), original);
     }
 
     #[test]
@@ -1729,6 +1835,30 @@ mod tests {
     fn garbage_file_loads_as_empty() {
         let (_dir, store) = store_with("{ not json");
         assert!(store.profiles.is_empty());
+    }
+
+    #[test]
+    fn saving_under_a_new_name_keeps_the_original_sync_identity() {
+        let (_dir, mut store) = store_with(PYTHON_SESSIONS);
+        let original = store.get("core-switch").unwrap().clone();
+        store.put(Profile { name: "A copy".into(), ..original.clone() }).unwrap();
+        assert_eq!(store.get("core-switch"), Some(&original));
+        let copy_id = store.get("A copy").unwrap().sync_id.clone();
+        assert_ne!(copy_id, original.sync_id);
+        store.remove("A copy").unwrap();
+        assert_eq!(store.deleted[0].id, copy_id);
+    }
+
+    #[test]
+    fn failed_profile_changes_leave_the_sync_payload_intact() {
+        let (dir, mut store) = store_with(PYTHON_SESSIONS);
+        let original = store.profiles.clone();
+        store.path = dir.path().to_owned();
+        assert!(store.remove("core-switch").is_err());
+        assert_eq!(store.profiles, original);
+        assert!(store.deleted.is_empty());
+        assert!(store.put(Profile { host: "edited".into(), ..original[0].clone() }).is_err());
+        assert_eq!(store.profiles, original);
     }
 
     #[test]

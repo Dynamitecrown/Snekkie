@@ -347,6 +347,10 @@ pub struct AppSettings {
     /// The tabs open when Snekkie last closed, while `restore_tabs` is on.
     #[serde(deserialize_with = "lenient")]
     pub last_tabs: LastTabs,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub sync_gist_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub sync_discovered_at: i64,
 }
 
 /// Open tabs by saved profile name. No connection details, never secrets.
@@ -403,6 +407,8 @@ impl Default for AppSettings {
             button_bar: false,
             restore_tabs: false,
             last_tabs: LastTabs::default(),
+            sync_gist_id: None,
+            sync_discovered_at: 0,
         }
     }
 }
@@ -1076,6 +1082,30 @@ mod tests {
         let store = SettingsStore::new(dir.path().join("settings.json"));
         store.save(&AppSettings { network_farm: true, ..AppSettings::default() }).unwrap();
         assert!(store.load().network_farm);
+    }
+
+    #[test]
+    fn sync_gist_id_defaults_to_discovery_and_round_trips() {
+        assert_eq!(load("{}").sync_gist_id, None);
+        let malformed = load(r#"{"sync_gist_id":42,"font_size":16}"#);
+        assert_eq!(malformed.sync_gist_id, None);
+        assert_eq!(malformed.font_size, 16);
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let settings = AppSettings { sync_gist_id: Some("0123abcd".into()), ..AppSettings::default() };
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().sync_gist_id, settings.sync_gist_id);
+    }
+
+    #[test]
+    fn sync_discovery_time_defaults_and_round_trips() {
+        assert_eq!(load("{}").sync_discovered_at, 0);
+        assert_eq!(load(r#"{"sync_discovered_at":"bad"}"#).sync_discovered_at, 0);
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let settings = AppSettings { sync_discovered_at: 1234, ..AppSettings::default() };
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().sync_discovered_at, settings.sync_discovered_at);
     }
 
     #[test]

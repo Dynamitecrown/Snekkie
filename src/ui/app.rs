@@ -339,6 +339,7 @@ pub struct SnekkieApp {
     farm_slot: usize,
     /// Settings → GitHub sync.
     sync: super::sync::SyncWindow,
+    sync_refusals: u8,
     /// Keys still held from the game after leaving it, kept from reaching a
     /// terminal until they are released.
     suppressed_keys: Vec<Key>,
@@ -416,6 +417,7 @@ impl SnekkieApp {
         let agents_file = paths.settings.with_file_name(crate::mcp::FILE_NAME);
         let settings_store = SettingsStore::new(paths.settings);
         let settings = settings_store.load();
+        let sync = super::sync::SyncWindow::with_gist_id(settings.sync_gist_id.clone(), settings.sync_discovered_at);
         let farm =
             settings.network_farm.then(|| FarmPanel::open(settings_store.path.with_file_name(crate::farm::FARM_FILE)));
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -450,7 +452,8 @@ impl SnekkieApp {
             invade_sidebar: false,
             farm,
             farm_slot: 0,
-            sync: super::sync::SyncWindow::default(),
+            sync,
+            sync_refusals: 0,
             suppressed_keys: Vec::new(),
             suppressed_shift: false,
             runtime,
@@ -763,20 +766,37 @@ impl SnekkieApp {
     }
 
     fn sync_ui(&mut self, ctx: &egui::Context) {
-        if let Some(merged) = self.sync.poll() {
-            self.apply_sync(merged);
+        if let Some((started, merged)) = self.sync.poll() {
+            match self.apply_sync(&started, merged) {
+                Ok(None) => self.sync.say("Synced.", false),
+                Ok(Some(local)) if !self.settings.offline_mode => self.sync.start_sync(ctx, local),
+                Ok(Some(_)) => self.sync.say("Sync paused in offline mode.", false),
+                Err(error) => {
+                    self.sync.say("Sync needs attention.", true);
+                    self.message("GitHub sync", error);
+                }
+            }
         }
         if let super::sync::Request::Sync = self.sync.ui(ctx, self.settings.offline_mode) {
+            self.sync_refusals = 0;
             match self.sync_payload() {
                 Ok(local) => self.sync.start_sync(ctx, local),
                 Err(error) => self.message("GitHub sync", error),
             }
         }
+        if self.settings.sync_gist_id.as_deref() != self.sync.gist_id() {
+            self.settings.sync_gist_id = self.sync.gist_id().map(str::to_owned);
+            self.save_settings();
+        }
+        if self.settings.sync_discovered_at != self.sync.sync_discovered_at() {
+            self.settings.sync_discovered_at = self.sync.sync_discovered_at();
+            self.save_settings();
+        }
     }
 
     /// This computer's side of a sync. Game data goes only where it exists.
     fn sync_payload(&self) -> Result<crate::sync::Payload, String> {
-        if let Some(error) = &self.snippet_store.error {
+        if let Some(error) = self.store.load_error.as_ref().or(self.snippet_store.error.as_ref()) {
             return Err(error.clone());
         }
         let farm = match &self.farm {
@@ -792,7 +812,7 @@ impl SnekkieApp {
             }
         };
         let invade = match self.invade.as_ref().or(self.parked_invade.as_ref()) {
-            Some(game) => Some(game.progress().clone()),
+            Some(game) => Some(game.sync_progress()?.clone()),
             None => {
                 let path = self.invade_path();
                 let store = path.exists().then(|| crate::invade::progress::ProgressStore::open(path));
@@ -811,7 +831,7 @@ impl SnekkieApp {
             version: crate::sync::PAYLOAD_VERSION,
             sessions: self.store.profiles.clone(),
             sessions_deleted: self.store.deleted.clone(),
-            snippets: self.snippet_store.snippets.clone(),
+            snippets: self.snippet_store.snippets.iter().map(|s| Snippet { id: 0, ..s.clone() }).collect(),
             snippets_deleted: self.snippet_store.deleted.clone(),
             farm,
             invade,
@@ -820,19 +840,32 @@ impl SnekkieApp {
     }
 
     /// Write what a sync agreed on, touching only what changed.
-    fn apply_sync(&mut self, merged: crate::sync::Payload) {
+    fn apply_sync(
+        &mut self,
+        started: &crate::sync::Payload,
+        mut merged: crate::sync::Payload,
+    ) -> Result<Option<crate::sync::Payload>, String> {
+        let current = self.sync_payload()?;
+        if &current != started {
+            self.sync_refusals += 1;
+            if self.sync_refusals >= 3 {
+                return Err("Local data changed during all three sync attempts. Try syncing again.".into());
+            }
+            return Ok(Some(current));
+        }
         let mut problems = Vec::new();
         if merged.sessions != self.store.profiles || merged.sessions_deleted != self.store.deleted {
-            let original = (self.store.profiles.clone(), self.store.deleted.clone());
-            self.store.profiles = merged.sessions;
+            let original = std::mem::replace(&mut self.store.profiles, merged.sessions);
             self.store.profiles.sort_by_key(|p| p.name.to_lowercase());
-            self.store.deleted = merged.sessions_deleted;
-            if let Err(error) = self.store.save() {
-                (self.store.profiles, self.store.deleted) = original;
+            if let Err(error) = self.store.write(merged.sessions_deleted) {
+                self.store.profiles = original;
                 problems.push(format!("Could not save sessions: {error}"));
             }
         }
-        if (merged.snippets != self.snippet_store.snippets || merged.snippets_deleted != self.snippet_store.deleted)
+        for snippet in &mut merged.snippets {
+            snippet.id = 0;
+        }
+        if (merged.snippets != current.snippets || merged.snippets_deleted != self.snippet_store.deleted)
             && let Err(error) = self.snippet_store.apply_sync(merged.snippets, merged.snippets_deleted)
         {
             problems.push(error);
@@ -847,16 +880,19 @@ impl SnekkieApp {
                     &mut opened
                 }
             };
-            if store.farm != farm {
-                store.farm = farm;
-                if let Err(error) = store.save() {
-                    problems.push(error);
-                }
+            if store.farm != farm
+                && let Err(error) = store.apply_sync(farm)
+            {
+                problems.push(error);
             }
         }
         if let Some(data) = merged.invade {
             match self.invade.as_mut().or(self.parked_invade.as_mut()) {
-                Some(game) => game.apply_sync(&data),
+                Some(game) => {
+                    if let Err(error) = game.apply_sync(&data) {
+                        problems.push(error);
+                    }
+                }
                 None => {
                     let mut store = crate::invade::progress::ProgressStore::open(self.invade_path());
                     let progress = &mut store.progress;
@@ -874,9 +910,7 @@ impl SnekkieApp {
                 }
             }
         }
-        if !problems.is_empty() {
-            self.message("GitHub sync", problems.join("\n"));
-        }
+        if problems.is_empty() { Ok(None) } else { Err(problems.join("\n")) }
     }
 
     /// Turn the hidden game on and show it, or turn it off. Off closes its tab
@@ -4223,6 +4257,8 @@ impl SnekkieApp {
                 self.settings = AppSettings {
                     show_sidebar: self.settings.show_sidebar,
                     button_bar: self.settings.button_bar,
+                    sync_gist_id: self.settings.sync_gist_id.take(),
+                    sync_discovered_at: self.settings.sync_discovered_at,
                     ..*settings
                 };
                 self.network.set_offline(self.settings.offline_mode);
@@ -5141,6 +5177,124 @@ mod tests {
             assert_eq!(shortcut_label(original, true), macos);
             assert_eq!(shortcut_label(original, false), original);
         }
+    }
+
+    #[test]
+    fn finishing_sync_preserves_edits_made_while_the_request_was_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { sessions: dir.path().join("sessions.json"), settings: dir.path().join("settings.json") };
+        let mut app = SnekkieApp::with_port_lister(paths, Vec::new);
+        let started = app.sync_payload().unwrap();
+        let merged = started.clone();
+        app.store.put(Profile { name: "Created during sync".into(), ..Default::default() }).unwrap();
+        let before = app.sync_payload().unwrap();
+        for _ in 0..2 {
+            assert_eq!(app.apply_sync(&started, merged.clone()).unwrap(), Some(before.clone()));
+        }
+        assert!(app.apply_sync(&started, merged).unwrap_err().contains("three sync attempts"));
+        assert_eq!(app.sync_payload().unwrap(), before);
+    }
+
+    #[test]
+    fn earning_bits_during_sync_retries_with_the_new_balance() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { sessions: dir.path().join("sessions.json"), settings: dir.path().join("settings.json") };
+        let mut app = SnekkieApp::with_port_lister(paths, Vec::new);
+        app.farm = Some(FarmPanel::open(dir.path().join(crate::farm::FARM_FILE)));
+        let started = app.sync_payload().unwrap();
+        let earned = app.farm.as_mut().unwrap().earn(crate::farm::Source::ActiveMinute, "");
+        assert!(earned > 0);
+        let retry = app.apply_sync(&started, started.clone()).unwrap().unwrap();
+        assert_eq!(retry.farm.as_ref().unwrap().bits, started.farm.unwrap().bits + earned);
+        assert_eq!(app.apply_sync(&retry, retry.clone()).unwrap(), None);
+        assert_eq!(app.sync_payload().unwrap(), retry);
+    }
+
+    #[test]
+    fn damaged_sessions_block_sync_and_id_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { sessions: dir.path().join("sessions.json"), settings: dir.path().join("settings.json") };
+        let mut app = SnekkieApp::with_port_lister(paths, Vec::new);
+        let started = app.sync_payload().unwrap();
+        let path = app.store.path.clone();
+        for text in [
+            "broken",
+            "{}",
+            r#"{"sessions":[{"name":"good"},null]}"#,
+            r#"{"sessions":[{"name":"good"}],"folders":42}"#,
+            r#"{"sessions":[],"deleted":42}"#,
+        ] {
+            std::fs::write(&path, text).unwrap();
+            app.store.load();
+            assert!(app.sync_payload().unwrap_err().contains("sessions"));
+            assert!(app.apply_sync(&started, started.clone()).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        app.store.load();
+        assert!(app.sync_payload().unwrap_err().contains("sessions"));
+    }
+
+    #[test]
+    fn local_snippet_ids_neither_refuse_sync_nor_rewrite_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { sessions: dir.path().join("sessions.json"), settings: dir.path().join("settings.json") };
+        let mut app = SnekkieApp::with_port_lister(paths, Vec::new);
+        app.snippet_store.put(Snippet { name: "one".into(), template: "show".into(), ..Default::default() }).unwrap();
+        let started = app.sync_payload().unwrap();
+        assert_eq!(started.snippets[0].id, 0);
+        app.snippet_store.snippets[0].id = 27;
+        let mut remote = started.clone();
+        remote.snippets[0].id = 83;
+        assert_eq!(remote.for_upload(), started.for_upload());
+        // Any attempt to write the snippets now would fail.
+        app.snippet_store.path = dir.path().to_owned();
+        assert_eq!(app.apply_sync(&started, remote).unwrap(), None);
+        assert_eq!(app.snippet_store.snippets[0].id, 27);
+    }
+
+    #[test]
+    fn open_game_save_failure_is_reported_and_can_be_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { sessions: dir.path().join("sessions.json"), settings: dir.path().join("settings.json") };
+        let mut app = SnekkieApp::with_port_lister(paths, Vec::new);
+        let path = app.invade_path();
+        app.invade = Some(Box::new(InvadeTab::open(path.clone(), 1)));
+        let started = app.sync_payload().unwrap();
+        let mut merged = started.clone();
+        merged.invade.as_mut().unwrap().devices_compromised += 1;
+        std::fs::create_dir(&path).unwrap();
+        assert!(app.apply_sync(&started, merged.clone()).unwrap_err().contains("Could not save Invade"));
+        assert_eq!(app.sync_payload().unwrap(), started);
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(app.apply_sync(&started, merged.clone()).unwrap(), None);
+        assert_eq!(app.sync_payload().unwrap().invade, merged.invade);
+    }
+
+    #[test]
+    fn applying_sync_preserves_the_agreed_change_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { sessions: dir.path().join("sessions.json"), settings: dir.path().join("settings.json") };
+        let mut app = SnekkieApp::with_port_lister(paths, Vec::new);
+        let mut local = crate::sync::Payload::default();
+        local.sessions.push(Profile { sync_id: "s".into(), changed: 10, ..Profile::default() });
+        local.snippets.push(Snippet {
+            name: "Name".into(),
+            template: "one".into(),
+            sync_id: "n".into(),
+            changed: 10,
+            ..Default::default()
+        });
+        app.apply_sync(&app.sync_payload().unwrap(), local.clone()).unwrap();
+        local.sessions[0].host = "changed".into();
+        local.snippets[0].template = "two".into();
+        local.farm = Some(crate::farm::Farm { xp: 50, saved_at: 10, ..Default::default() });
+        app.apply_sync(&app.sync_payload().unwrap(), local).unwrap();
+        let saved = app.sync_payload().unwrap();
+        assert_eq!(saved.sessions[0].changed, 10);
+        assert_eq!(saved.snippets[0].changed, 10);
+        assert_eq!(saved.farm.unwrap().saved_at, 10);
     }
 
     #[test]

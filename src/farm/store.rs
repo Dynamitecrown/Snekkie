@@ -84,12 +84,17 @@ impl FarmStore {
     }
 
     pub fn save(&mut self) -> Result<(), String> {
+        self.apply_sync(Farm { saved_at: crate::sync::now(), ..self.farm.clone() })
+    }
+
+    pub(crate) fn apply_sync(&mut self, farm: Farm) -> Result<(), String> {
         if !self.writable() {
             return Err("The farm is read-only this session".into());
         }
-        self.farm.saved_at = crate::sync::now();
-        let result =
-            encode(&self.farm).and_then(|text| config::write_atomic(&self.path, &text).map_err(|e| e.to_string()));
+        let result = encode(&farm).and_then(|text| config::write_atomic(&self.path, &text).map_err(|e| e.to_string()));
+        if result.is_ok() {
+            self.farm = farm;
+        }
         self.save_error = result.as_ref().err().cloned();
         result
     }

@@ -16,7 +16,7 @@ const MIN_PASSPHRASE: usize = 8;
 enum Msg {
     Code(Result<DeviceCode, String>),
     SignedIn(Result<Tokens, String>),
-    Synced(Box<Result<Outcome, String>>),
+    Synced(Box<Outcome>),
 }
 
 /// What the app should do after drawing the window.
@@ -30,6 +30,9 @@ pub enum Request {
 pub struct SyncWindow {
     pub open: bool,
     tokens: Option<Tokens>,
+    pending_token_save: bool,
+    gist_id: Option<String>,
+    sync_discovered_at: i64,
     has_passphrase: bool,
     code: Option<DeviceCode>,
     passphrase: String,
@@ -38,13 +41,27 @@ pub struct SyncWindow {
     error: bool,
     working: Option<Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
-    last_sync: Option<Instant>,
 }
 
 impl SyncWindow {
+    pub fn with_gist_id(gist_id: Option<String>, sync_discovered_at: i64) -> Self {
+        Self { gist_id, sync_discovered_at, ..Self::default() }
+    }
+
+    pub fn gist_id(&self) -> Option<&str> {
+        self.gist_id.as_deref()
+    }
+
+    pub fn sync_discovered_at(&self) -> i64 {
+        self.sync_discovered_at
+    }
+
     pub fn show(&mut self) {
         self.open = true;
-        self.tokens = secrets::load(secrets::GITHUB).ok().flatten().and_then(|text| serde_json::from_str(&text).ok());
+        if !self.pending_token_save {
+            self.tokens =
+                secrets::load(secrets::GITHUB).ok().flatten().and_then(|text| serde_json::from_str(&text).ok());
+        }
         self.has_passphrase = secrets::load(secrets::PASSPHRASE).ok().flatten().is_some();
         if !secrets::supported() {
             self.say("Sync sign-in is only available on Windows for now.", true);
@@ -55,7 +72,7 @@ impl SyncWindow {
         self.working.is_some()
     }
 
-    fn say(&mut self, text: impl Into<String>, error: bool) {
+    pub(super) fn say(&mut self, text: impl Into<String>, error: bool) {
         self.status = text.into();
         self.error = error;
     }
@@ -109,11 +126,15 @@ impl SyncWindow {
             Err(error) => return self.say(error, true),
         };
         self.say("Syncing…", false);
-        self.spawn(ctx, move |send| send(Msg::Synced(Box::new(sync::run(Job { tokens, passphrase, local })))));
+        let gist_id = self.gist_id.clone();
+        let sync_discovered_at = self.sync_discovered_at;
+        self.spawn(ctx, move |send| {
+            send(Msg::Synced(Box::new(sync::run(Job { tokens, passphrase, local, gist_id, sync_discovered_at }))))
+        });
     }
 
     /// Take what a finished sync brought, to be written to this computer.
-    pub fn poll(&mut self) -> Option<Payload> {
+    pub fn poll(&mut self) -> Option<(Payload, Payload)> {
         let msg = self.working.as_ref()?.try_recv().ok()?;
         match msg {
             Msg::Code(Ok(code)) => {
@@ -141,32 +162,54 @@ impl SyncWindow {
             }
             Msg::Synced(result) => {
                 self.working = None;
-                return match *result {
-                    Ok(outcome) => {
-                        if let Some(tokens) = outcome.tokens
-                            && let Ok(text) = serde_json::to_string(&tokens)
-                        {
-                            let _ = secrets::store(secrets::GITHUB, &text);
-                            self.tokens = Some(tokens);
-                        }
-                        self.last_sync = Some(Instant::now());
-                        self.say("Synced.", false);
-                        Some(outcome.merged)
-                    }
-                    Err(error) => {
-                        self.say(format!("Sync failed: {error}"), true);
-                        None
-                    }
-                };
+                return self.finish(*result, |text| secrets::store(secrets::GITHUB, text));
             }
         }
         self.working = None;
         None
     }
 
+    fn finish(
+        &mut self,
+        outcome: Outcome,
+        store: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Option<(Payload, Payload)> {
+        if let Some(tokens) = outcome.tokens {
+            self.tokens = Some(tokens);
+            self.pending_token_save = true;
+        }
+        if self.pending_token_save {
+            let saved = serde_json::to_string(&self.tokens).map_err(|e| e.to_string()).and_then(|text| store(&text));
+            if let Err(error) = saved {
+                let mut message = format!("Could not save the renewed GitHub sign-in: {error}");
+                if let Err(problem) = outcome.result {
+                    message.push_str(&format!("\nSync failed: {problem}"));
+                }
+                self.say(message, true);
+                return None;
+            }
+            self.pending_token_save = false;
+        }
+        match outcome.result {
+            Ok((started, merged, gist_id, discovered_at)) => {
+                self.gist_id = Some(gist_id);
+                if let Some(discovered_at) = discovered_at {
+                    self.sync_discovered_at = discovered_at;
+                }
+                Some((started, merged))
+            }
+            Err(error) => {
+                self.say(format!("Sync failed: {error}"), true);
+                None
+            }
+        }
+    }
+
     fn sign_out(&mut self) {
         let result = secrets::delete(secrets::GITHUB).and_then(|()| secrets::delete(secrets::PASSPHRASE));
         self.tokens = None;
+        self.pending_token_save = false;
+        self.gist_id = None;
         self.has_passphrase = false;
         match result {
             Ok(()) => self.say("Signed out. Your gist stays on GitHub until you delete it there.", false),
@@ -275,5 +318,45 @@ impl SyncWindow {
             }
         }
         request
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_window_replaces_its_cached_id_only_on_success() {
+        let mut window = SyncWindow::with_gist_id(Some("previous".into()), 0);
+        let failed = Outcome { tokens: None, result: Err("gist read failed".into()) };
+        assert!(window.finish(failed, |_| panic!("no token changed")).is_none());
+        assert_eq!(window.gist_id(), Some("previous"));
+        let synced =
+            Outcome { tokens: None, result: Ok((Payload::default(), Payload::default(), "chosen".into(), Some(42))) };
+        assert!(window.finish(synced, |_| panic!("no token changed")).is_some());
+        assert_eq!(window.gist_id(), Some("chosen"));
+        assert_eq!(window.sync_discovered_at, 42);
+    }
+
+    #[test]
+    fn failed_token_storage_is_reported_and_retried() {
+        let tokens = Tokens { access: "renewed".into(), refresh: "renewed refresh".into(), expires_at: 42 };
+        let mut window = SyncWindow::default();
+        let failed = Outcome { tokens: Some(tokens.clone()), result: Err("gist read failed".into()) };
+        assert!(window.finish(failed, |_| Err("storage failed".into())).is_none());
+        assert!(window.error && window.status.contains("storage failed") && window.status.contains("gist read failed"));
+        assert_eq!(window.tokens, Some(tokens.clone()));
+        let next = Outcome { tokens: None, result: Ok((Payload::default(), Payload::default(), "gist".into(), None)) };
+        let mut stored = None;
+        assert!(
+            window
+                .finish(next, |text| {
+                    stored = Some(serde_json::from_str::<Tokens>(text).unwrap());
+                    Ok(())
+                })
+                .is_some()
+        );
+        assert_eq!(stored, Some(tokens));
+        assert!(!window.pending_token_save);
     }
 }

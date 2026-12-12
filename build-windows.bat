@@ -18,6 +18,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
+rem Old QA and release-check builds in target\ grow to hundreds of GB; clear them first.
+where python >nul 2>&1 && python scripts\clean-build-output.py
+
 echo Building snekkie.exe ...
 cargo build --release || goto fail
 

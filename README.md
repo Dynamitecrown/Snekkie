@@ -16,7 +16,7 @@ Written in Rust for Windows, Linux and macOS.
 [Linux & macOS](#linux-and-macos) ·
 [All downloads](https://github.com/Dynamitecrown/Snekkie/releases/latest) ·
 [Documentation](docs/README.md) ·
-[Release notes](docs/releases/3.0.0.md)
+[Release notes](docs/releases/3.0.1.md)
 
 <img src="docs/media/typing.gif" alt="Typing show commands into a Cisco switch with syntax highlighting" width="100%">
 

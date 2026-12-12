@@ -162,19 +162,29 @@ impl InvadeTab {
 
     /// Take lasting results agreed by a sync. A run in progress keeps
     /// counting from where it started, so its device total waits for the next.
-    pub fn apply_sync(&mut self, data: &crate::sync::InvadeData) {
+    pub fn apply_sync(&mut self, data: &crate::sync::InvadeData) -> Result<(), String> {
         let unfinished = self.unfinished();
         let progress = &mut self.store.progress;
         let devices = if unfinished { progress.devices_compromised } else { data.devices_compromised };
         if progress.unlocked == data.unlocked && progress.best == data.best && progress.devices_compromised == devices {
-            return;
+            return Ok(());
         }
+        let before = progress.clone();
         progress.unlocked.clone_from(&data.unlocked);
         progress.best.clone_from(&data.best);
         progress.devices_compromised = devices;
-        if self.store.writable() {
-            let _ = self.store.save();
+        if let Err(error) = self.store.save() {
+            self.store.progress = before;
+            return Err(format!("Could not save Invade progress: {error}"));
         }
+        Ok(())
+    }
+
+    pub fn sync_progress(&self) -> Result<&crate::invade::Progress, String> {
+        if !self.store.writable() {
+            return Err(self.store.warning().unwrap_or_default());
+        }
+        Ok(self.progress())
     }
 
     /// Choose a loadout with a store already in memory.

@@ -31,6 +31,8 @@ Paths in a session, such as its log file or explorer folders, sync as they are a
 
 - The gist holds one file, `snekkie-sync.json`, encrypted with AES-256-GCM. The key comes from your passphrase through PBKDF2-HMAC-SHA256 with 600,000 rounds. GitHub, and anyone who sees the gist, learns only its size.
 - A wrong passphrase, or a gist file that was changed, is refused and nothing on your computer changes.
+- Sync refuses to run when this computer's clock is more than 5 minutes off GitHub's, because the clock decides which edit is newer. Correct the clock and sync again.
+- If your sessions file can't be read, sync stops instead of uploading over it.
 - Your GitHub sign-in and the sync passphrase are kept in Windows Credential Manager, never in Snekkie's files.
 - Snekkie talks only to github.com and api.github.com. Sync pauses in offline mode.
 - **Sign out** removes the sign-in and passphrase from this computer. The gist stays in your account until you delete it at gist.github.com, and you can revoke Snekkie's access under GitHub **Settings → Applications**.
@@ -39,4 +41,4 @@ Paths in a session, such as its log file or explorer folders, sync as they are a
 
 - Sync runs when you choose **Sync now**. There is no automatic sync yet.
 - Sign-in is available on Windows for now. Linux and macOS support needs a secure place to keep the sign-in and will follow.
-- If two computers sync at the same moment, one may overwrite the other's upload. Sync again on either computer to bring them back together.
+- If two computers sync at the same moment, Snekkie notices and merges the other's upload before finishing.

@@ -1,10 +1,10 @@
 # Snekkie documentation
 
-Current release: **[Snekkie 3.0.0](https://github.com/Dynamitecrown/Snekkie/releases/tag/v3.0.0)**. See the [release notes](releases/3.0.0.md) for GitHub sync, the [2.10.1 notes](releases/2.10.1.md) for local shell sessions, and the [2.10.0 notes](releases/2.10.0.md) for jump hosts, tunnels, OpenSSH config import, terminal improvements and new themes, and the [main README](../README.md) for installation and build instructions.
+Current release: **[Snekkie 3.0.1](https://github.com/Dynamitecrown/Snekkie/releases/tag/v3.0.1)**. See the [release notes](releases/3.0.1.md) for sync fixes, the [3.0.0 notes](releases/3.0.0.md) for GitHub sync, the [2.10.1 notes](releases/2.10.1.md) for local shell sessions, and the [2.10.0 notes](releases/2.10.0.md) for jump hosts, tunnels, OpenSSH config import, terminal improvements and new themes, and the [main README](../README.md) for installation and build instructions.
 
 **[Download Snekkie for Windows](https://github.com/Dynamitecrown/Snekkie/releases/download/installer-v1.0.0/Snekkie-Setup.exe)** — download `Snekkie-Setup.exe` once to fetch and install the latest stable app from GitHub. Installed users then use the **Update** button for future versions, preserving saved sessions and preferences. The master has its own version and remains unchanged during ordinary app releases; see the [master installer guide](master-installer.md).
 
-Installed Windows users can choose **Help → Check for updates…**, then **Update to 3.0.0**, when online updates are enabled. The updater downloads `Snekkie-Setup-3.0.0.exe` and verifies its published SHA-256. Full `Snekkie-Setup-<version>.exe` installers for offline use, portable Windows files, Linux packages and the macOS app are on the [app release downloads](https://github.com/Dynamitecrown/Snekkie/releases/latest). The master, full installer and app are currently unsigned.
+Installed Windows users can choose **Help → Check for updates…**, then **Update to 3.0.1**, when online updates are enabled. The updater downloads `Snekkie-Setup-3.0.1.exe` and verifies its published SHA-256. Full `Snekkie-Setup-<version>.exe` installers for offline use, portable Windows files, Linux packages and the macOS app are on the [app release downloads](https://github.com/Dynamitecrown/Snekkie/releases/latest). The master, full installer and app are currently unsigned.
 
 ## Guides
 
@@ -12,6 +12,7 @@ Installed Windows users can choose **Help → Check for updates…**, then **Upd
 | --- | --- |
 | [Preferences](preferences.md) | Settings sections, font previews, save/cancel behavior and compact layouts |
 | [Session sidebar](session-sidebar.md) | Saved-profile connection actions, compact layout, connection options and tab status |
+| [3.0.1 release notes](releases/3.0.1.md) | Sync fixes and safety checks |
 | [3.0.0 release notes](releases/3.0.0.md) | GitHub sync for sessions, snippets and app data |
 | [GitHub sync](github-sync.md) | Signing in, what syncs, how changes merge, encryption and limits |
 | [2.10.1 release notes](releases/2.10.1.md) | Local shell sessions and a refreshed README |
@@ -36,6 +37,7 @@ Multiline paste review defaults on with a 100 ms delay; single-line paste stays 
 
 ## Release history
 
+- [3.0.1](releases/3.0.1.md)
 - [3.0.0](releases/3.0.0.md)
 - [2.10.1](releases/2.10.1.md)
 - [2.10.0](releases/2.10.0.md)

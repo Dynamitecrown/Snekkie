@@ -15,4 +15,8 @@ ignore = [
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0372",
+    # chrono is unmaintained, with no known vulnerability. russh-sftp depends
+    # on it too, so dropping Snekkie's own use wouldn't remove it. Revisit when
+    # russh-sftp moves off chrono.
+    "RUSTSEC-2026-0543",
 ]
