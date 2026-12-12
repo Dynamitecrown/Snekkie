@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 
 use super::agents::{self, Motion};
 use super::explorer::{self, BannerSink, ExplorerAction, ExplorerContext, ExplorerOptions, ExplorerTab};
+use super::farm::FarmPanel;
 use super::fonts::{self, Fonts};
 use super::invade::{InvadeAction, InvadeOptions, InvadeTab};
 use super::layout::{Divider, Edge, TabLayout};
@@ -140,7 +141,7 @@ enum InputAction {
 
 enum Dialog {
     Message { title: String, text: String, monospace: bool },
-    About { text: String, focus: bool },
+    About { text: String, focus: bool, clicks: u8 },
     Confirm { title: String, text: String, action: ConfirmAction },
     Input { title: String, label: String, text: String, secret: bool, action: InputAction, focus: bool },
     HostKey(Box<HostKeyQuestion>),
@@ -182,6 +183,7 @@ enum Command {
     ShowUpdate,
     InstallUpdate,
     About,
+    NetworkFarm,
     NextTab,
     PreviousTab,
 }
@@ -326,6 +328,8 @@ pub struct SnekkieApp {
     /// The session sidebar shown on request while Invade is selected; it is
     /// otherwise hidden there without changing the saved preference.
     invade_sidebar: bool,
+    /// The hidden Network Farm, loaded while it is turned on.
+    farm: Option<FarmPanel>,
     /// Keys still held from the game after leaving it, kept from reaching a
     /// terminal until they are released.
     suppressed_keys: Vec<Key>,
@@ -403,6 +407,8 @@ impl SnekkieApp {
         let agents_file = paths.settings.with_file_name(crate::mcp::FILE_NAME);
         let settings_store = SettingsStore::new(paths.settings);
         let settings = settings_store.load();
+        let farm =
+            settings.network_farm.then(|| FarmPanel::open(settings_store.path.with_file_name(crate::farm::FARM_FILE)));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("snekkie-io")
@@ -433,6 +439,7 @@ impl SnekkieApp {
             parked_invade: None,
             invade_slot: 0,
             invade_sidebar: false,
+            farm,
             suppressed_keys: Vec::new(),
             suppressed_shift: false,
             runtime,
@@ -714,6 +721,73 @@ impl SnekkieApp {
         self.invade_sidebar = false;
     }
 
+    /// Turn the hidden farm on and show it, or turn it off. Off stops all
+    /// earning; farm.json is kept for next time.
+    fn set_farm(&mut self, ctx: &egui::Context, on: bool) {
+        if self.settings.network_farm != on {
+            self.settings.network_farm = on;
+            self.save_settings();
+            self.flash(ctx, if on { "Network Farm is on." } else { "Network Farm is off." });
+        }
+        if !on {
+            self.farm = None;
+            return;
+        }
+        let path = self.settings_store.path.with_file_name(crate::farm::FARM_FILE);
+        self.farm.get_or_insert_with(|| FarmPanel::open(path)).open = true;
+    }
+
+    /// Report earning events to the farm. Only that something happened is
+    /// passed on: never terminal contents, typed text, pastes or agent input.
+    fn farm_earnings(&mut self, ctx: &egui::Context) {
+        use crate::farm::Source;
+        // Playing Invade is not using Snekkie.
+        let in_game = self.invade_selected();
+        let Some(farm) = &mut self.farm else { return };
+        let time = ctx.input(|i| i.time);
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.session.id).collect();
+        farm.connections.retain(&ids);
+        farm.tunnels.retain(&ids);
+        let mut connected = false;
+        for tab in &self.tabs {
+            let session = &tab.session;
+            let up = session.is_connected();
+            connected |= up;
+            // A local shell is not a connection to anything.
+            let counts = up && session.profile.kind() != Kind::Local;
+            let generation = session.connection_generation();
+            let host = format!("{}@{}", session.profile.name, session.profile.host);
+            if farm.connections.observe(session.id, generation, counts, time) {
+                farm.earn(Source::Connection, &host);
+            }
+            let listening = counts && session.tunnels().iter().any(|t| t.state == TunnelState::Listening);
+            if farm.tunnels.observe(session.id, generation, listening, time) {
+                farm.earn(Source::Tunnel, &host);
+            }
+        }
+        if let Some(due) =
+            farm.connections.next_due(time).into_iter().chain(farm.tunnels.next_due(time)).min_by(f64::total_cmp)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(due + 0.1));
+        }
+        // Only that a key or primary click went down: never which key or typed text. A
+        // frame with a paste counts for nothing, and right-click (which can paste) never counts.
+        let (focused, input) = ctx.input(|i| {
+            let pasted = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+            let input = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { pressed: true, .. }
+                        | egui::Event::PointerButton { pressed: true, button: egui::PointerButton::Primary, .. }
+                )
+            });
+            (i.focused, input && !pasted)
+        });
+        if farm.clock.observe(chrono::Local::now().timestamp(), focused, input, connected && !in_game) {
+            farm.earn(Source::ActiveMinute, "");
+        }
+    }
+
     fn invade_path(&self) -> PathBuf {
         self.settings_store.path.with_file_name(crate::invade::PROGRESS_FILE)
     }
@@ -945,13 +1019,14 @@ impl SnekkieApp {
     }
 
     /// The active stores an export must never overwrite.
-    fn protected_stores(&self) -> [PathBuf; 5] {
+    fn protected_stores(&self) -> [PathBuf; 6] {
         [
             self.store.path.clone(),
             self.settings_store.path.clone(),
             self.settings_store.path.with_file_name("network.ini"),
             self.snippet_store.path.clone(),
             self.invade_path(),
+            self.settings_store.path.with_file_name(crate::farm::FARM_FILE),
         ]
     }
 
@@ -1466,7 +1541,9 @@ impl SnekkieApp {
                     env!("CARGO_PKG_VERSION")
                 ),
                 focus: true,
+                clicks: 0,
             }),
+            Command::NetworkFarm => self.set_farm(ctx, true),
             Command::NextTab | Command::PreviousTab => {
                 let order = self.workspace_order();
                 if !order.is_empty() {
@@ -1764,6 +1841,10 @@ impl SnekkieApp {
             self.flash(ctx, check);
         }
         for tab in &self.tabs {
+            let finished = tab.session.transfer_progress().is_some_and(|(_, _, p)| matches!(p.outcome(), Some(Ok(_))));
+            if finished && let Some(farm) = &mut self.farm {
+                farm.earn(crate::farm::Source::Transfer, "");
+            }
             if tab.session.poll_transfer() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
@@ -2038,6 +2119,9 @@ impl SnekkieApp {
                 item(ui, "Keyboard shortcuts", "", Command::Shortcuts);
                 item(ui, "Check for updates…", "", Command::CheckForUpdates);
                 item(ui, "About Snekkie", "", Command::About);
+                if self.settings.network_farm {
+                    item(ui, "Network Farm", "", Command::NetworkFarm);
+                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &self.updater.status {
                 updater::Status::Available(release) => {
@@ -3439,10 +3523,23 @@ impl SnekkieApp {
                         }
                     });
                 }
-                Dialog::About { text, focus } => {
+                Dialog::About { text, focus, clicks } => {
                     ui.heading("About Snekkie");
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(text.as_str()).wrap());
+                    let (version, rest) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+                    // Seven clicks on the version line reveal the hidden Network Farm switch.
+                    if ui.add(egui::Label::new(version).sense(Sense::click()).selectable(false)).clicked() {
+                        *clicks = clicks.saturating_add(1);
+                    }
+                    ui.add(egui::Label::new(rest).wrap());
+                    let farm_on = self.settings.network_farm;
+                    if farm_on || *clicks >= 7 {
+                        ui.add_space(6.0);
+                        let mut on = farm_on;
+                        if ui.checkbox(&mut on, "Network Farm").changed() {
+                            result = Some(DialogResult::Farm(on));
+                        }
+                    }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let ok = ui.button("OK");
@@ -3454,6 +3551,9 @@ impl SnekkieApp {
                         }
                         if ui.button("Invade").clicked() {
                             result = Some(DialogResult::Yes);
+                        }
+                        if self.settings.network_farm && ui.button("Network Farm").clicked() {
+                            result = Some(DialogResult::Farm(true));
                         }
                     });
                 }
@@ -3633,6 +3733,7 @@ impl SnekkieApp {
     fn finish_dialog(&mut self, ctx: &egui::Context, dialog: Dialog, result: DialogResult) {
         match (dialog, result) {
             (Dialog::About { .. }, DialogResult::Yes) => self.open_invade(),
+            (Dialog::About { .. }, DialogResult::Farm(on)) => self.set_farm(ctx, on),
             (Dialog::ProfileTransfer(transfer), DialogResult::Yes) => {
                 let selected = transfer.profiles();
                 if transfer.is_export() {
@@ -4002,6 +4103,9 @@ impl SnekkieApp {
         }
         self.start_paste(ctx, target.clone(), &text, self.settings.paste_delay_ms, false)?;
         self.select_workspace_tab(WorkspaceTabId::Session(target.id));
+        if let Some(farm) = &mut self.farm {
+            farm.earn(crate::farm::Source::Snippet, "");
+        }
         Ok(())
     }
 
@@ -4166,6 +4270,7 @@ impl SnekkieApp {
         let ctx = ui.ctx().clone();
         let command_origin = self.active;
         self.poll_background(&ctx);
+        self.farm_earnings(&ctx);
         self.handle_close_request(&ctx);
 
         let modal_open = self.modal_open();
@@ -4231,6 +4336,9 @@ impl SnekkieApp {
         self.preferences_ui(&ctx, dialog_open);
         self.snippets_ui(&ctx, dialog_open);
         self.tunnels_window_ui(&ctx);
+        if let Some(farm) = &mut self.farm {
+            farm.ui(&ctx);
+        }
         self.paste_ui(&ctx, dialog_open);
         self.dialogs_ui(&ctx);
         // Process Stop, close and reconnect before considering the next line.
@@ -4646,6 +4754,8 @@ const TAB_COLORS: [(&str, Color32); 8] = [
 enum DialogResult {
     Yes,
     No,
+    /// About's Network Farm switch or button: turn it on and show it, or turn it off.
+    Farm(bool),
     Text(String),
 }
 

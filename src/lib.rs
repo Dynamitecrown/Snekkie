@@ -1,6 +1,7 @@
 //! Snekkie: a tabbed SSH and serial terminal.
 
 pub mod config;
+pub mod farm;
 pub mod invade;
 pub mod logging;
 pub mod mcp;

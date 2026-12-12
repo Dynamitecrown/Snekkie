@@ -310,6 +310,9 @@ pub struct AppSettings {
     /// Automatically press Space at paging prompts during show commands.
     #[serde(deserialize_with = "lenient")]
     pub auto_paging: bool,
+    /// The hidden Network Farm, revealed in About Snekkie. Off until turned on there.
+    #[serde(deserialize_with = "lenient")]
+    pub network_farm: bool,
     /// PuTTY-style direct paste; false opens the terminal menu on right-click.
     #[serde(deserialize_with = "lenient_right_click_paste")]
     pub right_click_paste: bool,
@@ -384,6 +387,7 @@ impl Default for AppSettings {
             explorer_show_hidden: true,
             explorer_editor: String::new(),
             auto_paging: false,
+            network_farm: false,
             right_click_paste: true,
             preview_multiline_paste: true,
             paste_delay_ms: crate::paste::DEFAULT_DELAY_MS,
@@ -1056,6 +1060,17 @@ mod tests {
         assert!(!settings.animations.enabled);
         assert_eq!(settings.animations, Animations::default());
         assert_eq!(settings.animations.speed, 1.0);
+    }
+
+    #[test]
+    fn network_farm_defaults_off_and_round_trips() {
+        for json in ["{}", r#"{"network_farm": "yes"}"#, r#"{"network_farm": null}"#] {
+            assert!(!load(json).network_farm);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        store.save(&AppSettings { network_farm: true, ..AppSettings::default() }).unwrap();
+        assert!(store.load().network_farm);
     }
 
     #[test]

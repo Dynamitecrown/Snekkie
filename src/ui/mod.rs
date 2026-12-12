@@ -5,6 +5,7 @@ pub mod animation;
 pub mod animation_preview;
 pub mod app;
 pub mod explorer;
+mod farm;
 pub mod fonts;
 pub mod invade;
 pub mod layout;
