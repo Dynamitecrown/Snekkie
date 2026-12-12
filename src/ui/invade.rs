@@ -160,6 +160,23 @@ impl InvadeTab {
         InvadeTab::with_store(ProgressStore::open(path), seed)
     }
 
+    /// Take lasting results agreed by a sync. A run in progress keeps
+    /// counting from where it started, so its device total waits for the next.
+    pub fn apply_sync(&mut self, data: &crate::sync::InvadeData) {
+        let unfinished = self.unfinished();
+        let progress = &mut self.store.progress;
+        let devices = if unfinished { progress.devices_compromised } else { data.devices_compromised };
+        if progress.unlocked == data.unlocked && progress.best == data.best && progress.devices_compromised == devices {
+            return;
+        }
+        progress.unlocked.clone_from(&data.unlocked);
+        progress.best.clone_from(&data.best);
+        progress.devices_compromised = devices;
+        if self.store.writable() {
+            let _ = self.store.save();
+        }
+    }
+
     /// Choose a loadout with a store already in memory.
     pub fn with_store(store: ProgressStore, seed: u64) -> InvadeTab {
         let rig = store.progress.selected_rig();

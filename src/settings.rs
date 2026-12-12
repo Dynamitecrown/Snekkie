@@ -310,6 +310,9 @@ pub struct AppSettings {
     /// Automatically press Space at paging prompts during show commands.
     #[serde(deserialize_with = "lenient")]
     pub auto_paging: bool,
+    /// The hidden Invade game, revealed in About Snekkie. Off until turned on there.
+    #[serde(deserialize_with = "lenient")]
+    pub invade: bool,
     /// The hidden Network Farm, revealed in About Snekkie. Off until turned on there.
     #[serde(deserialize_with = "lenient")]
     pub network_farm: bool,
@@ -387,6 +390,7 @@ impl Default for AppSettings {
             explorer_show_hidden: true,
             explorer_editor: String::new(),
             auto_paging: false,
+            invade: false,
             network_farm: false,
             right_click_paste: true,
             preview_multiline_paste: true,
@@ -1066,6 +1070,7 @@ mod tests {
     fn network_farm_defaults_off_and_round_trips() {
         for json in ["{}", r#"{"network_farm": "yes"}"#, r#"{"network_farm": null}"#] {
             assert!(!load(json).network_farm);
+            assert!(!load(json).invade, "Invade is hidden too");
         }
         let dir = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(dir.path().join("settings.json"));

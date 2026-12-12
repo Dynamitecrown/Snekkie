@@ -122,7 +122,14 @@ fn app_sized(dir: &tempfile::TempDir, settings: AppSettings, profiles: &[Profile
         ("Save config", "copy running-config startup-config"),
     ] {
         snippets
-            .put(Snippet { id: 0, name: name.into(), group: "Cisco".into(), template: template.into(), pinned: true })
+            .put(Snippet {
+                id: 0,
+                name: name.into(),
+                group: "Cisco".into(),
+                template: template.into(),
+                pinned: true,
+                ..Default::default()
+            })
             .unwrap();
     }
     let mut app = Harness::builder()

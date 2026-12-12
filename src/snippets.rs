@@ -25,6 +25,16 @@ pub struct Snippet {
     /// Shown as a button above the terminal.
     #[serde(default)]
     pub pinned: bool,
+    /// Stable on every computer this snippet syncs to; `id` is only local.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sync_id: String,
+    /// Unix seconds of the last change, so the newer copy wins a sync.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub changed: i64,
+}
+
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
 }
 
 impl Snippet {
@@ -143,6 +153,8 @@ struct File {
     #[serde(default, skip_serializing_if = "is_zero")]
     next_id: u64,
     snippets: Vec<Snippet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deleted: Vec<crate::sync::Tombstone>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -154,15 +166,17 @@ pub struct SnippetStore {
     pub snippets: Vec<Snippet>,
     pub error: Option<String>,
     next_id: u64,
+    /// Snippets deleted here, so a sync deletes them elsewhere too.
+    pub deleted: Vec<crate::sync::Tombstone>,
 }
 
 impl SnippetStore {
     pub fn open(path: PathBuf) -> Self {
-        let mut store = Self { path, snippets: Vec::new(), error: None, next_id: 1 };
+        let mut store = Self { path, snippets: Vec::new(), error: None, next_id: 1, deleted: Vec::new() };
         let result = (|| {
             let file = match fs::File::open(&store.path) {
                 Ok(file) => file,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 1)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 1, Vec::new())),
                 Err(error) => return Err(error.to_string()),
             };
             let mut bytes = Vec::new();
@@ -181,12 +195,17 @@ impl SnippetStore {
             if next < minimum {
                 return Err("Invalid next snippet ID.".into());
             }
-            Ok((file.snippets, next))
+            Ok((file.snippets, next, file.deleted))
         })();
         match result {
-            Ok((snippets, next)) => {
+            Ok((snippets, next, deleted)) => {
                 store.snippets = snippets;
                 store.next_id = next;
+                store.deleted = deleted;
+                // Snippets from before sync get their ids once, so they stay the same.
+                if store.snippets.iter().any(|s| s.sync_id.is_empty()) {
+                    let _ = store.persist(store.snippets.clone(), store.next_id);
+                }
             }
             Err(error) => {
                 store.error =
@@ -215,6 +234,9 @@ impl SnippetStore {
             updated.push(snippet.clone());
         } else {
             let existing = updated.iter_mut().find(|s| s.id == snippet.id).ok_or("This snippet no longer exists.")?;
+            // An edit keeps the snippet's sync identity, whatever the form held.
+            snippet.sync_id.clone_from(&existing.sync_id);
+            snippet.changed = existing.changed;
             *existing = snippet.clone();
         }
         self.persist(updated, next)?;
@@ -241,14 +263,68 @@ impl SnippetStore {
         Ok(count)
     }
 
-    fn persist(&mut self, snippets: Vec<Snippet>, next_id: u64) -> Result<(), String> {
+    /// Replace every snippet with what a sync agreed on. Local ids are kept
+    /// where the snippet is known, and a clashing name gets a number.
+    pub fn apply_sync(&mut self, incoming: Vec<Snippet>, deleted: Vec<crate::sync::Tombstone>) -> Result<(), String> {
+        let mut next = self.next_id;
+        let mut names = HashSet::new();
+        let mut kept = Vec::new();
+        for mut snippet in incoming {
+            if snippet.validate().is_err() || kept.len() >= MAX_SNIPPETS {
+                continue;
+            }
+            snippet.id = match self.snippets.iter().find(|s| s.sync_id == snippet.sync_id) {
+                Some(local) => local.id,
+                None => {
+                    let id = next;
+                    next = next.checked_add(1).ok_or("Snippet IDs are exhausted.")?;
+                    id
+                }
+            };
+            let original = snippet.name.clone();
+            let mut n = 2;
+            while !names.insert(name_key(&snippet)) {
+                snippet.name = format!("{original} ({n})");
+                n += 1;
+            }
+            kept.push(snippet);
+        }
+        self.deleted = deleted;
+        self.persist(kept, next)
+    }
+
+    fn persist(&mut self, mut snippets: Vec<Snippet>, next_id: u64) -> Result<(), String> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
-        let text = encode_file(&snippets, next_id)?;
+        let now = crate::sync::now();
+        let mut ids = HashSet::new();
+        for snippet in &mut snippets {
+            if snippet.sync_id.is_empty() || !ids.insert(snippet.sync_id.clone()) {
+                snippet.sync_id = crate::sync::crypto::random_id();
+                ids.insert(snippet.sync_id.clone());
+            }
+            let before = self.snippets.iter().find(|old| old.sync_id == snippet.sync_id);
+            let edited = before.is_some_and(|old| {
+                old.changed == snippet.changed
+                    && Snippet { id: 0, ..old.clone() } != Snippet { id: 0, ..snippet.clone() }
+            });
+            if edited || (before.is_none() && snippet.changed == 0) {
+                snippet.changed = now;
+            }
+        }
+        let mut deleted = self.deleted.clone();
+        for old in &self.snippets {
+            if !old.sync_id.is_empty() && !ids.contains(&old.sync_id) && !deleted.iter().any(|t| t.id == old.sync_id) {
+                deleted.push(crate::sync::Tombstone { id: old.sync_id.clone(), at: now });
+            }
+        }
+        crate::sync::prune(&mut deleted, now);
+        let text = encode_file(&snippets, next_id, &deleted)?;
         config::write_atomic(&self.path, &text).map_err(|e| format!("Could not save snippets: {e}"))?;
         self.snippets = snippets;
         self.next_id = next_id;
+        self.deleted = deleted;
         Ok(())
     }
 }
@@ -276,18 +352,22 @@ fn parse_file(bytes: &[u8]) -> Result<File, String> {
 }
 
 pub fn export_snippets(snippets: &[Snippet]) -> Result<String, String> {
-    encode_file(snippets, 0)
+    // Sync bookkeeping stays on this computer.
+    let plain: Vec<Snippet> =
+        snippets.iter().map(|s| Snippet { sync_id: String::new(), changed: 0, ..s.clone() }).collect();
+    encode_file(&plain, 0, &[])
 }
 
-fn encode_file(snippets: &[Snippet], next_id: u64) -> Result<String, String> {
+fn encode_file(snippets: &[Snippet], next_id: u64, deleted: &[crate::sync::Tombstone]) -> Result<String, String> {
     if snippets.len() > MAX_SNIPPETS {
         return Err("At most 1000 snippets can be saved.".into());
     }
     for snippet in snippets {
         snippet.validate()?;
     }
-    let text = serde_json::to_string_pretty(&File { version: 1, next_id, snippets: snippets.into() })
-        .map_err(|e| e.to_string())?;
+    let text =
+        serde_json::to_string_pretty(&File { version: 1, next_id, snippets: snippets.into(), deleted: deleted.into() })
+            .map_err(|e| e.to_string())?;
     if text.len() > MAX_FILE_BYTES {
         return Err("The snippets file would be larger than 4 MiB.".into());
     }
@@ -336,6 +416,8 @@ pub fn plan_import(existing: &[Snippet], incoming: &[Snippet]) -> Vec<Snippet> {
         .map(|snippet| {
             let mut copy = snippet.clone();
             copy.id = 0;
+            copy.sync_id.clear();
+            copy.changed = 0;
             let mut suffix_number = 1;
             while used.contains(&name_key(&copy)) {
                 let suffix = format!(" (Imported {suffix_number})");

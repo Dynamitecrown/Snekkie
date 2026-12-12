@@ -10,6 +10,7 @@ use egui::{Key, Modifiers, ViewportId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use snekkie::invade::Rig;
+use snekkie::settings::{AppSettings, SettingsStore};
 use snekkie::ui::{Paths, SnekkieApp};
 
 fn harness(dir: &tempfile::TempDir) -> Harness<'static, SnekkieApp> {
@@ -18,6 +19,8 @@ fn harness(dir: &tempfile::TempDir) -> Harness<'static, SnekkieApp> {
 
 fn harness_sized(dir: &tempfile::TempDir, size: [f32; 2]) -> Harness<'static, SnekkieApp> {
     let paths = Paths { sessions: dir.path().join("sessions.json"), settings: dir.path().join("settings.json") };
+    // The game is hidden until found in About; these tests start with it found.
+    SettingsStore::new(paths.settings.clone()).save(&AppSettings { invade: true, ..AppSettings::default() }).unwrap();
     let mut harness = Harness::builder()
         .with_size(size)
         .with_step_dt(1.0 / 30.0)
@@ -51,7 +54,7 @@ fn next_tab(app: &mut Harness<'static, SnekkieApp>, back: bool) {
 fn open_loadout(app: &mut Harness<'static, SnekkieApp>) {
     app.get_by_label("Help").click();
     frames(app, 3);
-    assert!(app.query_by_role_and_label(Role::Button, "Invade").is_none(), "Invade belongs in About");
+    assert!(app.query_by_role_and_label(Role::Button, "Invade").is_some(), "found, it is in Help too");
     app.get_by_role_and_label(Role::Button, "About Snekkie").click();
     frames(app, 3);
     app.get_by_role_and_label(Role::Button, "Invade").click();
@@ -451,7 +454,6 @@ fn about_owns_the_invade_launcher_and_keyboard_activation_closes_it_first() {
     let mut device = open_raw_tab(&mut app, "core");
     app.get_by_label("Help").click();
     frames(&mut app, 3);
-    assert!(app.query_by_role_and_label(Role::Button, "Invade").is_none());
     app.get_by_role_and_label(Role::Button, "About Snekkie").click();
     frames(&mut app, 3);
     app.get_by_role_and_label(Role::Button, "Invade");

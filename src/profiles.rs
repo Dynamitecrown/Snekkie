@@ -282,6 +282,14 @@ pub struct Profile {
     /// See `highlight::syntax_options`.
     #[serde(deserialize_with = "lenient")]
     pub device_syntax: String,
+
+    // Sync bookkeeping, kept out of exports.
+    /// Stable on every computer this session syncs to. Given on first save.
+    #[serde(deserialize_with = "lenient")]
+    pub sync_id: String,
+    /// Unix seconds of the last change, so the newer copy wins a sync.
+    #[serde(deserialize_with = "lenient")]
+    pub changed: i64,
 }
 
 impl Default for Profile {
@@ -322,6 +330,8 @@ impl Default for Profile {
             local_echo: "auto".into(),
             backspace: "del".into(),
             device_syntax: "none".into(),
+            sync_id: String::new(),
+            changed: 0,
         }
     }
 }
@@ -745,6 +755,9 @@ fn imported_profile(value: &serde_json::Value) -> Result<(Profile, Vec<String>),
         return Err(format!("{name}: invalid stopbits"));
     }
     let mut profile: Profile = serde_json::from_value(value.clone()).map_err(|error| format!("{name}: {error}"))?;
+    // An import is a new session here, whatever ids the file carried.
+    profile.sync_id.clear();
+    profile.changed = 0;
     profile.name = name.into();
     if profile.kind().is_network() {
         profile.host = profile.host.trim().into();
@@ -889,6 +902,10 @@ pub fn merge_import(existing: &[Profile], incoming: impl IntoIterator<Item = Pro
     merged
 }
 
+fn same_content(a: &Profile, b: &Profile) -> bool {
+    Profile { changed: 0, ..a.clone() } == Profile { changed: 0, ..b.clone() }
+}
+
 #[derive(Serialize, Deserialize)]
 struct SessionsFile {
     #[serde(default)]
@@ -974,17 +991,40 @@ pub struct ProfileStore {
     /// Folders with no session in them yet. See [`ProfileStore::folders`].
     pub(crate) folders: Vec<String>,
     pub(crate) collapsed: Vec<String>,
+    /// Sessions deleted here, so a sync deletes them elsewhere too.
+    pub deleted: Vec<crate::sync::Tombstone>,
+    /// The sessions as last read or written, to see what a save changes.
+    saved: Vec<Profile>,
 }
 
 impl ProfileStore {
     pub fn open(path: PathBuf) -> Self {
-        let mut store = ProfileStore { path, profiles: Vec::new(), folders: Vec::new(), collapsed: Vec::new() };
+        let mut store = ProfileStore {
+            path,
+            profiles: Vec::new(),
+            folders: Vec::new(),
+            collapsed: Vec::new(),
+            deleted: Vec::new(),
+            saved: Vec::new(),
+        };
         store.load();
         store
     }
 
     pub fn default_path() -> PathBuf {
         config::config_dir().join("sessions.json")
+    }
+
+    /// A store holding `profiles`, not yet read from or written to `path`.
+    pub fn with_profiles(path: PathBuf, profiles: Vec<Profile>) -> Self {
+        ProfileStore {
+            path,
+            profiles,
+            folders: Vec::new(),
+            collapsed: Vec::new(),
+            deleted: Vec::new(),
+            saved: Vec::new(),
+        }
     }
 
     pub fn load(&mut self) {
@@ -1004,17 +1044,54 @@ impl ProfileStore {
         };
         self.folders = list("folders");
         self.collapsed = list("collapsed_folders");
+        self.deleted = file
+            .as_ref()
+            .and_then(|file| file.get("deleted"))
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        self.saved = self.profiles.clone();
+        // Sessions from before sync get their ids once, so they stay the same.
+        if self.profiles.iter().any(|p| p.sync_id.is_empty()) {
+            let _ = self.save();
+        }
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
+    /// Write the sessions, first giving new ones an id and stamping the
+    /// change time of any that differ from the last save.
+    pub fn save(&mut self) -> std::io::Result<()> {
+        let now = crate::sync::now();
+        let mut ids = HashSet::new();
+        for profile in &mut self.profiles {
+            if profile.sync_id.is_empty() || !ids.insert(profile.sync_id.clone()) {
+                profile.sync_id = crate::sync::crypto::random_id();
+                ids.insert(profile.sync_id.clone());
+            }
+            let before = self.saved.iter().find(|old| old.sync_id == profile.sync_id);
+            let edited = before.is_some_and(|old| old.changed == profile.changed && !same_content(old, profile));
+            if edited || (before.is_none() && profile.changed == 0) {
+                profile.changed = now;
+            }
+        }
+        for old in &self.saved {
+            if !old.sync_id.is_empty()
+                && !ids.contains(&old.sync_id)
+                && !self.deleted.iter().any(|t| t.id == old.sync_id)
+            {
+                self.deleted.push(crate::sync::Tombstone { id: old.sync_id.clone(), at: now });
+            }
+        }
+        crate::sync::prune(&mut self.deleted, now);
         let payload = serde_json::json!({
             "version": 1,
             "sessions": self.profiles,
             "folders": self.folders(),
             "collapsed_folders": self.collapsed,
+            "deleted": self.deleted,
         });
         let text = serde_json::to_string_pretty(&payload).map_err(std::io::Error::other)?;
-        config::write_atomic(&self.path, &text)
+        config::write_atomic(&self.path, &text)?;
+        self.saved = self.profiles.clone();
+        Ok(())
     }
 
     pub fn get(&self, name: &str) -> Option<&Profile> {
@@ -1024,7 +1101,9 @@ impl ProfileStore {
     /// Insert or overwrite by name, then persist.
     pub fn put(&mut self, profile: Profile) -> std::io::Result<()> {
         if let Some(existing) = self.profiles.iter_mut().find(|p| p.name == profile.name) {
-            *existing = profile;
+            // An edit keeps the session's sync identity, whatever the form held.
+            let (sync_id, changed) = (existing.sync_id.clone(), existing.changed);
+            *existing = Profile { sync_id, changed, ..profile };
         } else {
             self.profiles.push(profile);
             self.profiles.sort_by_key(|p| p.name.to_lowercase());
@@ -1305,7 +1384,10 @@ mod tests {
             Profile { name: "Lab".into(), host: "192.0.2.3".into(), log_passwords: true, ..Default::default() };
         store.put(profile.clone()).unwrap();
         let loaded = ProfileStore::open(store.path.clone());
-        assert_eq!(loaded.get("Lab").unwrap(), &profile);
+        assert!(same_content(
+            loaded.get("Lab").unwrap(),
+            &Profile { sync_id: loaded.profiles[0].sync_id.clone(), ..profile.clone() }
+        ));
         let export = export_profiles(&[profile]).unwrap();
         assert!(!parse_import(export.as_bytes()).unwrap().profiles[0].log_passwords);
         let imported = parse_import(
@@ -1402,15 +1484,14 @@ mod tests {
         assert_eq!(imported.profiles.len(), 2);
         assert!(imported.profiles.iter().all(|p| p.log_path.is_empty() && !p.log_passwords));
         assert_eq!(imported.warnings.iter().filter(|note| note.contains("choose a local log path")).count(), 2);
-        let store = ProfileStore {
-            path: dir.path().join("sessions.json"),
-            profiles: merge_import(std::slice::from_ref(&existing), imported.profiles),
-            folders: Vec::new(),
-            collapsed: Vec::new(),
-        };
+        let mut store = ProfileStore::with_profiles(
+            dir.path().join("sessions.json"),
+            merge_import(std::slice::from_ref(&existing), imported.profiles),
+        );
         store.save().unwrap();
         let loaded = ProfileStore::open(store.path);
-        assert_eq!(loaded.get("Existing"), Some(&existing));
+        let saved = loaded.get("Existing").unwrap();
+        assert_eq!(saved, &Profile { sync_id: saved.sync_id.clone(), changed: saved.changed, ..existing });
         assert!(loaded.profiles[1..].iter().all(|p| p.log_path.is_empty() && !p.log_passwords));
         assert_eq!(fs::read_to_string(target).unwrap(), "original startup contents\n");
     }
@@ -1426,12 +1507,7 @@ mod tests {
             assert!(!text.contains(secret));
         }
         let dir = tempfile::tempdir().unwrap();
-        let store = ProfileStore {
-            path: dir.path().join("sessions.json"),
-            profiles: imported.profiles,
-            folders: Vec::new(),
-            collapsed: Vec::new(),
-        };
+        let mut store = ProfileStore::with_profiles(dir.path().join("sessions.json"), imported.profiles);
         store.save().unwrap();
         let saved = fs::read_to_string(&store.path).unwrap();
         assert!(!saved.contains("secret-"));

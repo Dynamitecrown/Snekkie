@@ -19,6 +19,7 @@ pub mod sidebar;
 mod snippets;
 mod space;
 pub mod style;
+mod sync;
 mod syntax_preview;
 pub mod terminal_view;
 mod theme_preview;

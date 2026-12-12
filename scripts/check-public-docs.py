@@ -13,7 +13,7 @@ import sys
 DOC_EXTENSIONS = {".md", ".markdown", ".rst", ".txt", ".adoc"}
 EXCLUDED_TOP_LEVEL = {"documents", "target", ".git"}
 PRIVATE_FEATURE = re.compile(
-    r"\binvade(?:\b|_)|\bmini[\s-]?games?\b|\bspace[\s-]+invaders\b|\beaster[\s-]?eggs?\b",
+    r"\binvade(?:\b|_)|\bnetwork[\s-]?farm\b|\bfarm\.json\b|\bmini[\s-]?games?\b|\bspace[\s-]+invaders\b|\beaster[\s-]?eggs?\b",
     re.IGNORECASE,
 )
 PRIVATE_LINK = re.compile(r"\]\((?:[^)]*[/\\])?documents[/\\]", re.IGNORECASE)

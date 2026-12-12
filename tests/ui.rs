@@ -3557,6 +3557,8 @@ fn a_window_too_narrow_for_two_panes_offers_no_drop() {
 #[test]
 fn the_game_tab_never_joins_a_pair() {
     let dir = tempfile::tempdir().unwrap();
+    // The game is hidden until found in About; start with it found.
+    std::fs::write(dir.path().join("settings.json"), r#"{"invade": true}"#).unwrap();
     let mut app = harness(&dir);
     let _first = open_raw_tab(&mut app, "first");
     let (_, right) = workspace_sides(&app);

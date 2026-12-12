@@ -102,7 +102,14 @@ fn main() {
     let mut snippets = SnippetStore::open(paths.sessions.with_file_name("snippets.json"));
     for (name, pinned) in [("Show version", true), ("Interfaces", true), ("Not pinned", false)] {
         snippets
-            .put(Snippet { id: 0, name: name.into(), group: "Cisco".into(), template: "show version".into(), pinned })
+            .put(Snippet {
+                id: 0,
+                name: name.into(),
+                group: "Cisco".into(),
+                template: "show version".into(),
+                pinned,
+                ..Default::default()
+            })
             .unwrap();
     }
 

@@ -130,7 +130,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
-fn agent(https_only: bool) -> ureq::Agent {
+pub(crate) fn agent(https_only: bool) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
     ureq::Agent::config_builder()
         .user_agent(format!("Snekkie/{CURRENT_VERSION}"))

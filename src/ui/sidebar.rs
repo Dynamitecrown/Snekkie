@@ -1384,11 +1384,9 @@ mod tests {
 
     fn saved_sessions_harness_sized(size: [f32; 2]) -> Harness<'static, SavedSessionsTest> {
         let dir = tempfile::tempdir().unwrap();
-        let store = ProfileStore {
-            path: dir.path().join("sessions.json"),
-            folders: Vec::new(),
-            collapsed: Vec::new(),
-            profiles: vec![
+        let store = ProfileStore::with_profiles(
+            dir.path().join("sessions.json"),
+            vec![
                 Profile { name: "Alpha".into(), host: "192.0.2.10".into(), ..Default::default() },
                 Profile {
                     name: "Beta".into(),
@@ -1398,7 +1396,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
-        };
+        );
         let state = SavedSessionsTest {
             sidebar: Sidebar::with_port_lister(&AppSettings::default(), Vec::new),
             store,

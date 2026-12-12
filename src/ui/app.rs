@@ -183,6 +183,8 @@ enum Command {
     ShowUpdate,
     InstallUpdate,
     About,
+    GitHubSync,
+    Invade,
     NetworkFarm,
     NextTab,
     PreviousTab,
@@ -277,6 +279,8 @@ struct Tab {
 enum WorkspaceTabId {
     Session(u64),
     Invade,
+    /// The hidden Network Farm. Like the game, never a session.
+    Farm,
     Explorer(u64),
 }
 
@@ -328,8 +332,13 @@ pub struct SnekkieApp {
     /// The session sidebar shown on request while Invade is selected; it is
     /// otherwise hidden there without changing the saved preference.
     invade_sidebar: bool,
-    /// The hidden Network Farm, loaded while it is turned on.
+    /// The hidden Network Farm, loaded while it is turned on; its tab shows
+    /// while `open`, and its earning runs either way.
     farm: Option<FarmPanel>,
+    /// Where the farm's tab sits among all tabs.
+    farm_slot: usize,
+    /// Settings → GitHub sync.
+    sync: super::sync::SyncWindow,
     /// Keys still held from the game after leaving it, kept from reaching a
     /// terminal until they are released.
     suppressed_keys: Vec<Key>,
@@ -440,6 +449,8 @@ impl SnekkieApp {
             invade_slot: 0,
             invade_sidebar: false,
             farm,
+            farm_slot: 0,
+            sync: super::sync::SyncWindow::default(),
             suppressed_keys: Vec::new(),
             suppressed_shift: false,
             runtime,
@@ -586,14 +597,34 @@ impl SnekkieApp {
         self.invade.as_ref().or(self.parked_invade.as_ref()).is_some_and(|game| game.unfinished())
     }
 
+    fn farm_tab_open(&self) -> bool {
+        self.farm.as_ref().is_some_and(|farm| farm.open)
+    }
+
+    fn farm_selected(&self) -> bool {
+        self.active == Some(WorkspaceTabId::Farm) && self.farm_tab_open()
+    }
+
+    /// No tab of any kind is open.
+    fn workspace_empty(&self) -> bool {
+        self.tabs.is_empty() && self.invade.is_none() && self.explorers.is_empty() && !self.farm_tab_open()
+    }
+
     /// Every tab in the order the strip shows them.
     fn workspace_order(&self) -> Vec<WorkspaceTabId> {
         let mut order: Vec<_> = self.tabs.iter().map(|t| WorkspaceTabId::Session(t.session.id)).collect();
         if self.invade.is_some() {
             order.insert(self.invade_slot.min(order.len()), WorkspaceTabId::Invade);
         }
-        for explorer in &self.explorers {
-            order.insert(explorer.slot.min(order.len()), WorkspaceTabId::Explorer(explorer.id));
+        // Explorers and the farm keep absolute slots: insert them in slot order.
+        let mut placed: Vec<_> =
+            self.explorers.iter().map(|explorer| (explorer.slot, WorkspaceTabId::Explorer(explorer.id))).collect();
+        if self.farm_tab_open() {
+            placed.push((self.farm_slot, WorkspaceTabId::Farm));
+        }
+        placed.sort_by_key(|(slot, _)| *slot);
+        for (slot, id) in placed {
+            order.insert(slot.min(order.len()), id);
         }
         order
     }
@@ -614,6 +645,7 @@ impl SnekkieApp {
                     }
                 }
                 WorkspaceTabId::Invade => self.invade_slot = sorted.len(),
+                WorkspaceTabId::Farm => self.farm_slot = position,
                 WorkspaceTabId::Session(session) => {
                     if let Some(index) = tabs.iter().position(|t| t.session.id == *session) {
                         sorted.push(tabs.remove(index));
@@ -646,6 +678,15 @@ impl SnekkieApp {
                     self.active = Some(id);
                     self.invade_sidebar = false;
                 }
+            }
+            WorkspaceTabId::Farm => {
+                if !self.farm_tab_open() {
+                    return;
+                }
+                if self.invade_selected() {
+                    self.leave_invade();
+                }
+                self.active = Some(id);
             }
             WorkspaceTabId::Explorer(explorer) => {
                 if !self.explorers.iter().any(|e| e.id == explorer) {
@@ -697,7 +738,7 @@ impl SnekkieApp {
         self.workspace_order()
             .into_iter()
             .zip(self.workspace_titles())
-            .filter(|(id, _)| *id != entry && *id != WorkspaceTabId::Invade)
+            .filter(|(id, _)| *id != entry && !matches!(id, WorkspaceTabId::Invade | WorkspaceTabId::Farm))
             .collect()
     }
 
@@ -721,6 +762,138 @@ impl SnekkieApp {
         self.invade_sidebar = false;
     }
 
+    fn sync_ui(&mut self, ctx: &egui::Context) {
+        if let Some(merged) = self.sync.poll() {
+            self.apply_sync(merged);
+        }
+        if let super::sync::Request::Sync = self.sync.ui(ctx, self.settings.offline_mode) {
+            match self.sync_payload() {
+                Ok(local) => self.sync.start_sync(ctx, local),
+                Err(error) => self.message("GitHub sync", error),
+            }
+        }
+    }
+
+    /// This computer's side of a sync. Game data goes only where it exists.
+    fn sync_payload(&self) -> Result<crate::sync::Payload, String> {
+        if let Some(error) = &self.snippet_store.error {
+            return Err(error.clone());
+        }
+        let farm = match &self.farm {
+            Some(panel) if !panel.store.writable() => return Err(panel.store.warning().unwrap_or_default()),
+            Some(panel) => Some(panel.store.farm.clone()),
+            None => {
+                let path = self.settings_store.path.with_file_name(crate::farm::FARM_FILE);
+                let store = path.exists().then(|| crate::farm::store::FarmStore::open(path));
+                match store {
+                    Some(store) if !store.writable() => return Err(store.warning().unwrap_or_default()),
+                    store => store.map(|store| store.farm),
+                }
+            }
+        };
+        let invade = match self.invade.as_ref().or(self.parked_invade.as_ref()) {
+            Some(game) => Some(game.progress().clone()),
+            None => {
+                let path = self.invade_path();
+                let store = path.exists().then(|| crate::invade::progress::ProgressStore::open(path));
+                match store {
+                    Some(store) if !store.writable() => return Err(store.warning().unwrap_or_default()),
+                    store => store.map(|store| store.progress),
+                }
+            }
+        }
+        .map(|progress| crate::sync::InvadeData {
+            unlocked: progress.unlocked.clone(),
+            best: progress.best.clone(),
+            devices_compromised: progress.devices_compromised,
+        });
+        Ok(crate::sync::Payload {
+            version: crate::sync::PAYLOAD_VERSION,
+            sessions: self.store.profiles.clone(),
+            sessions_deleted: self.store.deleted.clone(),
+            snippets: self.snippet_store.snippets.clone(),
+            snippets_deleted: self.snippet_store.deleted.clone(),
+            farm,
+            invade,
+            other: Default::default(),
+        })
+    }
+
+    /// Write what a sync agreed on, touching only what changed.
+    fn apply_sync(&mut self, merged: crate::sync::Payload) {
+        let mut problems = Vec::new();
+        if merged.sessions != self.store.profiles || merged.sessions_deleted != self.store.deleted {
+            let original = (self.store.profiles.clone(), self.store.deleted.clone());
+            self.store.profiles = merged.sessions;
+            self.store.profiles.sort_by_key(|p| p.name.to_lowercase());
+            self.store.deleted = merged.sessions_deleted;
+            if let Err(error) = self.store.save() {
+                (self.store.profiles, self.store.deleted) = original;
+                problems.push(format!("Could not save sessions: {error}"));
+            }
+        }
+        if (merged.snippets != self.snippet_store.snippets || merged.snippets_deleted != self.snippet_store.deleted)
+            && let Err(error) = self.snippet_store.apply_sync(merged.snippets, merged.snippets_deleted)
+        {
+            problems.push(error);
+        }
+        if let Some(farm) = merged.farm {
+            let path = self.settings_store.path.with_file_name(crate::farm::FARM_FILE);
+            let mut opened;
+            let store = match self.farm.as_mut() {
+                Some(panel) => &mut panel.store,
+                None => {
+                    opened = crate::farm::store::FarmStore::open(path);
+                    &mut opened
+                }
+            };
+            if store.farm != farm {
+                store.farm = farm;
+                if let Err(error) = store.save() {
+                    problems.push(error);
+                }
+            }
+        }
+        if let Some(data) = merged.invade {
+            match self.invade.as_mut().or(self.parked_invade.as_mut()) {
+                Some(game) => game.apply_sync(&data),
+                None => {
+                    let mut store = crate::invade::progress::ProgressStore::open(self.invade_path());
+                    let progress = &mut store.progress;
+                    if progress.unlocked != data.unlocked
+                        || progress.best != data.best
+                        || progress.devices_compromised != data.devices_compromised
+                    {
+                        progress.unlocked = data.unlocked;
+                        progress.best = data.best;
+                        progress.devices_compromised = data.devices_compromised;
+                        if let Err(error) = store.save() {
+                            problems.push(error);
+                        }
+                    }
+                }
+            }
+        }
+        if !problems.is_empty() {
+            self.message("GitHub sync", problems.join("\n"));
+        }
+    }
+
+    /// Turn the hidden game on and show it, or turn it off. Off closes its tab
+    /// (a run in progress is kept, as when closing the tab) and hides it.
+    fn set_invade(&mut self, ctx: &egui::Context, on: bool) {
+        if self.settings.invade != on {
+            self.settings.invade = on;
+            self.save_settings();
+            self.flash(ctx, if on { "Invade is on." } else { "Invade is off." });
+        }
+        if on {
+            self.open_invade();
+        } else {
+            self.close_invade();
+        }
+    }
+
     /// Turn the hidden farm on and show it, or turn it off. Off stops all
     /// earning; farm.json is kept for next time.
     fn set_farm(&mut self, ctx: &egui::Context, on: bool) {
@@ -730,11 +903,42 @@ impl SnekkieApp {
             self.flash(ctx, if on { "Network Farm is on." } else { "Network Farm is off." });
         }
         if !on {
+            self.close_farm();
             self.farm = None;
             return;
         }
         let path = self.settings_store.path.with_file_name(crate::farm::FARM_FILE);
-        self.farm.get_or_insert_with(|| FarmPanel::open(path)).open = true;
+        let farm = self.farm.get_or_insert_with(|| FarmPanel::open(path));
+        if !farm.open {
+            farm.open = true;
+            // A new tab takes the far end of the strip.
+            self.farm_slot = usize::MAX;
+            let order = self.workspace_order();
+            self.set_workspace_order(&order);
+        }
+        self.select_workspace_tab(WorkspaceTabId::Farm);
+    }
+
+    /// Closing the farm's tab only hides it: crops keep growing and Bits
+    /// keep coming while the farm is turned on.
+    fn close_farm(&mut self) {
+        if !self.farm_tab_open() {
+            return;
+        }
+        let order = self.workspace_order();
+        let position = order.iter().position(|t| *t == WorkspaceTabId::Farm);
+        let remaining: Vec<_> = order.iter().copied().filter(|t| *t != WorkspaceTabId::Farm).collect();
+        if let Some(farm) = &mut self.farm {
+            farm.open = false;
+        }
+        self.set_workspace_order(&remaining);
+        self.take_split_partner(WorkspaceTabId::Farm);
+        if self.active == Some(WorkspaceTabId::Farm) {
+            self.active = None;
+            if let Some(next) = position.and_then(|p| neighbor(&order, p)) {
+                self.select_workspace_tab(next);
+            }
+        }
     }
 
     /// Report earning events to the farm. Only that something happened is
@@ -838,6 +1042,7 @@ impl SnekkieApp {
         match id {
             WorkspaceTabId::Session(session) => self.close_tab(session, confirmed),
             WorkspaceTabId::Invade => self.close_invade(),
+            WorkspaceTabId::Farm => self.close_farm(),
             WorkspaceTabId::Explorer(explorer) => self.close_explorer(explorer, confirmed),
         }
     }
@@ -882,7 +1087,7 @@ impl SnekkieApp {
                     WorkspaceTabId::Explorer(e) => {
                         self.explorers.iter().find(|t| t.id == e).map(|t| (&t.profile, true))
                     }
-                    WorkspaceTabId::Invade => None,
+                    WorkspaceTabId::Invade | WorkspaceTabId::Farm => None,
                 };
                 let saved = |p: &Profile| self.store.get(&p.name).is_some_and(|saved| same_destination(saved, p));
                 if let Some((profile, explorer)) = profile.filter(|(p, _)| saved(p)) {
@@ -1543,6 +1748,8 @@ impl SnekkieApp {
                 focus: true,
                 clicks: 0,
             }),
+            Command::Invade => self.set_invade(ctx, true),
+            Command::GitHubSync => self.sync.show(),
             Command::NetworkFarm => self.set_farm(ctx, true),
             Command::NextTab | Command::PreviousTab => {
                 let order = self.workspace_order();
@@ -2107,6 +2314,7 @@ impl SnekkieApp {
             });
             egui::Popup::menu(&settings).show(|ui| {
                 item(ui, "Preferences…", "Ctrl+,", Command::Preferences);
+                item(ui, "GitHub sync…", "", Command::GitHubSync);
                 ui.separator();
                 ui.menu_button("Import", |ui| {
                     item(ui, "Snekkie profiles (.json)…", "", Command::ImportProfiles);
@@ -2119,6 +2327,9 @@ impl SnekkieApp {
                 item(ui, "Keyboard shortcuts", "", Command::Shortcuts);
                 item(ui, "Check for updates…", "", Command::CheckForUpdates);
                 item(ui, "About Snekkie", "", Command::About);
+                if self.settings.invade {
+                    item(ui, "Invade", "", Command::Invade);
+                }
                 if self.settings.network_farm {
                     item(ui, "Network Farm", "", Command::NetworkFarm);
                 }
@@ -2451,8 +2662,11 @@ impl SnekkieApp {
                 let arranged = self.split.as_ref().map_or_else(Vec::new, SplitView::tabs);
                 let columns = self.split.as_ref().map_or(0, SplitView::column_count);
                 for (index, &entry) in order.iter().enumerate() {
-                    let candidates =
-                        if entry == WorkspaceTabId::Invade { Vec::new() } else { self.split_candidates(entry) };
+                    let candidates = if matches!(entry, WorkspaceTabId::Invade | WorkspaceTabId::Farm) {
+                        Vec::new()
+                    } else {
+                        self.split_candidates(entry)
+                    };
                     let selected = self.active == Some(entry) || shown.contains(&entry);
                     let in_split = arranged.contains(&entry);
                     // Hover fills must stay behind the labels and close button.
@@ -2547,6 +2761,62 @@ impl SnekkieApp {
                             }
                             split_menu(ui, entry, in_split, columns, &candidates, &mut action);
                             ui.separator();
+                            if ui.button("Close").clicked() {
+                                action = Some((entry, TabAction::Close));
+                            }
+                        });
+                        rects.push(rect);
+                        continue;
+                    }
+                    if entry == WorkspaceTabId::Farm {
+                        let color = if selected { style::primary(ui) } else { style::secondary(ui) };
+                        let inner = ui.scope_builder(
+                            egui::UiBuilder::new().id(Id::new(("tab", "farm"))).sense(Sense::click_and_drag()),
+                            |ui| {
+                                Frame::new().inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.add(
+                                            egui::Label::new(RichText::new(",,").monospace().color(self.accent))
+                                                .selectable(false),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(RichText::new("Network Farm").color(color))
+                                                .selectable(false),
+                                        );
+                                        let close = ui.add(
+                                            egui::Button::new(RichText::new("×").color(style::secondary(ui)))
+                                                .frame(false)
+                                                .small(),
+                                        );
+                                        if close.on_hover_text("Close Network Farm (it keeps growing)").clicked() {
+                                            action = Some((entry, TabAction::Close));
+                                        }
+                                    });
+                                });
+                            },
+                        );
+                        let response = inner.response;
+                        let rect = response.rect;
+                        if selected {
+                            ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, self.accent));
+                        } else if response.hovered() {
+                            ui.painter().set(
+                                background,
+                                egui::Shape::rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill),
+                            );
+                        }
+                        if response.clicked() {
+                            action = Some((entry, TabAction::Select));
+                        }
+                        if response.middle_clicked() {
+                            action = Some((entry, TabAction::Close));
+                        }
+                        if response.drag_started() {
+                            self.dragging_tab = Some(index);
+                            action = Some((entry, TabAction::PickUp));
+                        }
+                        response.context_menu(|ui| {
                             if ui.button("Close").clicked() {
                                 action = Some((entry, TabAction::Close));
                             }
@@ -2946,7 +3216,7 @@ impl SnekkieApp {
             Stroke::new(1.0, style::border(ui)),
         );
         ui.add_space(6.0);
-        if self.tabs.is_empty() && self.invade.is_none() && self.explorers.is_empty() {
+        if self.workspace_empty() {
             Frame::new().inner_margin(20.0).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(420.0));
                 ui.add_space((ui.available_height() * 0.12).min(48.0));
@@ -2996,12 +3266,12 @@ impl SnekkieApp {
                     }
                 }
                 (WorkspaceTabId::Explorer(id), TabAction::Reconnect) => self.reconnect_explorer(&ctx, id),
-                (WorkspaceTabId::Invade | WorkspaceTabId::Explorer(_), _)
+                (WorkspaceTabId::Invade | WorkspaceTabId::Farm | WorkspaceTabId::Explorer(_), _)
                 | (_, TabAction::Pause | TabAction::Build) => {}
                 (WorkspaceTabId::Session(id), action) => self.session_tab_action(&ctx, id, action),
             }
         }
-        if self.tabs.is_empty() && self.invade.is_none() && self.explorers.is_empty() {
+        if self.workspace_empty() {
             return;
         }
         let order = self.workspace_order();
@@ -3015,6 +3285,12 @@ impl SnekkieApp {
         self.tab_drag_ui(&ctx, area);
         if self.invade_selected() {
             self.invade_ui(ui);
+            return;
+        }
+        if self.farm_selected() {
+            if let Some(farm) = &mut self.farm {
+                farm.ui(ui);
+            }
             return;
         }
         // Mouse selection and closing happen above, before drawing this
@@ -3082,7 +3358,7 @@ impl SnekkieApp {
     /// What a tab picked up now would go beside: the other tab of its pair,
     /// the tab on show, or else the one shown last or next to it.
     fn drag_target(&self, entry: WorkspaceTabId) -> Option<WorkspaceTabId> {
-        if entry == WorkspaceTabId::Invade {
+        if matches!(entry, WorkspaceTabId::Invade | WorkspaceTabId::Farm) {
             return None;
         }
         if let Some(split) = self.visible_split().filter(|split| split.contains(entry))
@@ -3091,7 +3367,9 @@ impl SnekkieApp {
             return Some(other);
         }
         let order = self.workspace_order();
-        let usable = |id: &WorkspaceTabId| *id != entry && *id != WorkspaceTabId::Invade && order.contains(id);
+        let usable = |id: &WorkspaceTabId| {
+            *id != entry && !matches!(id, WorkspaceTabId::Invade | WorkspaceTabId::Farm) && order.contains(id)
+        };
         self.active
             .filter(usable)
             .or(self.last_shown.filter(usable))
@@ -3251,7 +3529,7 @@ impl SnekkieApp {
                     self.session_pane(ui, index, focused);
                 }
             }
-            WorkspaceTabId::Invade => {}
+            WorkspaceTabId::Invade | WorkspaceTabId::Farm => {}
         }
     }
 
@@ -3527,14 +3805,24 @@ impl SnekkieApp {
                     ui.heading("About Snekkie");
                     ui.add_space(6.0);
                     let (version, rest) = text.split_once('\n').unwrap_or((text.as_str(), ""));
-                    // Seven clicks on the version line reveal the hidden Network Farm switch.
+                    // Clicks on the version line reveal the hidden switches: five for
+                    // Invade, seven for Network Farm. Once on, a switch always shows.
                     if ui.add(egui::Label::new(version).sense(Sense::click()).selectable(false)).clicked() {
                         *clicks = clicks.saturating_add(1);
                     }
                     ui.add(egui::Label::new(rest).wrap());
+                    let invade_on = self.settings.invade;
                     let farm_on = self.settings.network_farm;
-                    if farm_on || *clicks >= 7 {
+                    if invade_on || farm_on || *clicks >= 5 {
                         ui.add_space(6.0);
+                    }
+                    if invade_on || *clicks >= 5 {
+                        let mut on = invade_on;
+                        if ui.checkbox(&mut on, "Invade").changed() {
+                            result = Some(DialogResult::Invade(on));
+                        }
+                    }
+                    if farm_on || *clicks >= 7 {
                         let mut on = farm_on;
                         if ui.checkbox(&mut on, "Network Farm").changed() {
                             result = Some(DialogResult::Farm(on));
@@ -3549,8 +3837,8 @@ impl SnekkieApp {
                         if ok.clicked() || escape {
                             close = true;
                         }
-                        if ui.button("Invade").clicked() {
-                            result = Some(DialogResult::Yes);
+                        if self.settings.invade && ui.button("Invade").clicked() {
+                            result = Some(DialogResult::Invade(true));
                         }
                         if self.settings.network_farm && ui.button("Network Farm").clicked() {
                             result = Some(DialogResult::Farm(true));
@@ -3732,7 +4020,7 @@ impl SnekkieApp {
 
     fn finish_dialog(&mut self, ctx: &egui::Context, dialog: Dialog, result: DialogResult) {
         match (dialog, result) {
-            (Dialog::About { .. }, DialogResult::Yes) => self.open_invade(),
+            (Dialog::About { .. }, DialogResult::Invade(on)) => self.set_invade(ctx, on),
             (Dialog::About { .. }, DialogResult::Farm(on)) => self.set_farm(ctx, on),
             (Dialog::ProfileTransfer(transfer), DialogResult::Yes) => {
                 let selected = transfer.profiles();
@@ -4336,9 +4624,7 @@ impl SnekkieApp {
         self.preferences_ui(&ctx, dialog_open);
         self.snippets_ui(&ctx, dialog_open);
         self.tunnels_window_ui(&ctx);
-        if let Some(farm) = &mut self.farm {
-            farm.ui(&ctx);
-        }
+        self.sync_ui(&ctx);
         self.paste_ui(&ctx, dialog_open);
         self.dialogs_ui(&ctx);
         // Process Stop, close and reconnect before considering the next line.
@@ -4402,6 +4688,7 @@ impl SnekkieApp {
             .into_iter()
             .map(|entry| match entry {
                 WorkspaceTabId::Invade => "Invade".to_string(),
+                WorkspaceTabId::Farm => "Network Farm".to_string(),
                 WorkspaceTabId::Explorer(id) => {
                     self.explorers.iter().find(|e| e.id == id).map(ExplorerTab::title).unwrap_or_default()
                 }
@@ -4416,6 +4703,7 @@ impl SnekkieApp {
     pub fn active_title(&self) -> Option<String> {
         match self.active? {
             WorkspaceTabId::Invade => Some("Invade".into()),
+            WorkspaceTabId::Farm => Some("Network Farm".into()),
             WorkspaceTabId::Explorer(id) => self.explorers.iter().find(|e| e.id == id).map(ExplorerTab::title),
             WorkspaceTabId::Session(_) => self.current().map(|t| t.session.title()),
         }
@@ -4756,6 +5044,8 @@ enum DialogResult {
     No,
     /// About's Network Farm switch or button: turn it on and show it, or turn it off.
     Farm(bool),
+    /// About's Invade switch or button: turn it on and show it, or turn it off.
+    Invade(bool),
     Text(String),
 }
 
@@ -4875,7 +5165,10 @@ mod tests {
         }
         let updated = Profile { favorite: true, tab_color: "#abcdef".into(), ..profile };
         app.save_profile_metadata(updated.clone());
-        assert_eq!(ProfileStore::open(app.store.path.clone()).get("Saved"), Some(&updated));
+        let reopened = ProfileStore::open(app.store.path.clone());
+        let saved = reopened.get("Saved").unwrap();
+        let updated = Profile { sync_id: saved.sync_id.clone(), changed: saved.changed, ..updated };
+        assert_eq!(saved, &updated);
         assert!(app.sidebar.draft.favorite);
         assert_eq!(app.tabs[0].color, crate::settings::parse_hex("#abcdef"));
         assert_eq!(app.tabs[1].color, None, "explicit clear stays an override");
@@ -4977,8 +5270,10 @@ mod tests {
         let transfer = ProfileTransfer::import(incoming, &app.store.profiles);
         app.store.path = dir.path().join("blocked");
         std::fs::create_dir(&app.store.path).unwrap();
+        let before = app.store.profiles.clone();
         app.finish_dialog(&egui::Context::default(), Dialog::ProfileTransfer(Box::new(transfer)), DialogResult::Yes);
-        assert_eq!(app.store.profiles, [original]);
+        assert_eq!(app.store.profiles, before);
+        assert_eq!(app.store.profiles[0].host, original.host);
         assert!(app.tabs.is_empty());
         assert!(app.dialog_texts()[0].contains("Could not save imported profiles"));
     }

@@ -13,6 +13,7 @@ pub mod session;
 pub mod settings;
 pub mod snippets;
 pub mod ssh_config;
+pub mod sync;
 pub mod terminal;
 pub mod transport;
 pub mod ui;

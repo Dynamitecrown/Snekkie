@@ -87,6 +87,7 @@ impl FarmStore {
         if !self.writable() {
             return Err("The farm is read-only this session".into());
         }
+        self.farm.saved_at = crate::sync::now();
         let result =
             encode(&self.farm).and_then(|text| config::write_atomic(&self.path, &text).map_err(|e| e.to_string()));
         self.save_error = result.as_ref().err().cloned();
@@ -124,7 +125,7 @@ mod tests {
         assert!(store.writable() && store.warning().is_none());
         assert_eq!(store.farm, Farm::default());
         assert!(!path.exists(), "opening never creates the file");
-        store.farm.plant(1, Crop::Carrot, 42).unwrap();
+        store.farm.plant(1, Crop::Wheat, 42).unwrap();
         store.farm.earn(Source::Snippet, "", 42, "2026-12-11");
         store.save().unwrap();
         let reopened = FarmStore::open(path.clone());

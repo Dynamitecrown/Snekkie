@@ -16,7 +16,7 @@ Written in Rust for Windows, Linux and macOS.
 [Linux & macOS](#linux-and-macos) ·
 [All downloads](https://github.com/Dynamitecrown/Snekkie/releases/latest) ·
 [Documentation](docs/README.md) ·
-[Release notes](docs/releases/2.10.1.md)
+[Release notes](docs/releases/3.0.0.md)
 
 <img src="docs/media/typing.gif" alt="Typing show commands into a Cisco switch with syntax highlighting" width="100%">
 
@@ -27,7 +27,8 @@ Written in Rust for Windows, Linux and macOS.
 - **Every console in one window.** SSH, Telnet, raw TCP, serial and local shells, each in its own tab, side by side when you need them.
 - **Made for network gear.** Device-aware highlighting for 8 vendor platforms, `--More--` paging, prompt and CLI-mode detection, break signals and safe multiline pastes.
 - **Files without another app.** A built-in SFTP/SCP file explorer that reuses your SSH login.
-- **Private by default.** No stored passwords, no telemetry, optional offline mode, and everything saved as plain JSON on your computer.
+- **Your setup on every computer.** Sign in with GitHub to sync saved sessions and snippets across devices, encrypted with a passphrase only you know.
+- **Private by default.** No stored passwords, no telemetry, optional offline mode, and everything saved as plain JSON on your computer unless you turn on sync.
 
 ## Features
 
@@ -174,6 +175,17 @@ See [AI agent access](docs/ai-agents.md).
 
 </details>
 
+## Sync across computers
+
+New in 3.0.0. Open **Settings → GitHub sync…**, sign in with a short code at github.com/login/device, and choose a sync passphrase. **Sync now** keeps your saved sessions, folders, snippets and other app data the same on every computer you use.
+
+- **Stored in your own account,** in one secret gist. Snekkie asks only for access to your gists and runs no server of its own.
+- **Encrypted end to end** with AES-256-GCM under your passphrase, so GitHub can't read it.
+- **Merged both ways:** the newer edit wins, deletions carry over, and nothing is lost when two computers made a session with the same name.
+- **Never synced:** passwords, passphrases and private key files. Your sign-in is kept in Windows Credential Manager.
+
+Sign-in is available on Windows for now. See [GitHub sync](docs/github-sync.md).
+
 ## Install
 
 ### Windows
@@ -220,6 +232,7 @@ Per-distribution commands, macOS first launch and serial permissions are in [Ins
 
 - **No stored passwords.** Snekkie asks when you connect and never writes them to disk.
 - **Plain files.** Profiles, preferences, snippets and themes are JSON in `%APPDATA%\snekkie`, `~/.config/snekkie` or `~/Library/Application Support/snekkie`.
+- **Sync is opt-in.** Nothing leaves your computer until you sign in under **Settings → GitHub sync…**, and what does is encrypted with your passphrase. See [GitHub sync](docs/github-sync.md).
 - **Offline mode** turns off update checks and asks before connecting outside private ranges or looking up a hostname. See [Network privacy](docs/new-features.md#network-privacy-and-installation).
 
 ## Build from source
@@ -243,6 +256,7 @@ On Windows, `build-windows.bat` also builds the installer when [NSIS 3](https://
 | [File transfers](docs/file-transfers.md) | Quick transfers, the file explorer and editing server files |
 | [Jump hosts](docs/jump-hosts.md) and [Tunnels](docs/tunnels.md) | ProxyJump chains and port forwarding |
 | [Command snippets](docs/command-snippets.md) | Templates, variables, review and sharing |
+| [GitHub sync](docs/github-sync.md) | Signing in, what syncs, merging and encryption |
 | [Paste behavior](docs/paste-behavior.md) | Multiline review, pacing and right-click options |
 | [Session logging](docs/session-logging.md) | Formats, timestamps, password controls and rotation |
 | [AI agent access](docs/ai-agents.md) | Connecting a local MCP agent and what it can do |
