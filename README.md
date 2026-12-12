@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/banner.jpg" alt="Snekkie" width="100%">
+# Snekkie
 
 **A fast, tabbed SSH, Telnet, raw TCP and serial terminal built for network engineers.**
 
