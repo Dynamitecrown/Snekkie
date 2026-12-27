@@ -841,7 +841,7 @@ fn visual_distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 
 fn unit(vector: (f32, f32)) -> Option<(f32, f32)> {
     let length = vector.0.hypot(vector.1);
-    (length.is_finite() && length > 1e-5).then(|| (vector.0 / length, vector.1 / length))
+    (length.is_finite() && length > 1e-5).then_some((vector.0 / length, vector.1 / length))
 }
 
 fn direction(from: (f32, f32), to: (f32, f32)) -> Option<(f32, f32)> {
