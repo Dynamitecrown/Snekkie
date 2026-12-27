@@ -114,6 +114,28 @@ same rpm "$h3 snekkie-2.7.0-1.x86_64.rpm" "$(select_asset rpm 2.7.0 "$tmp/SHA256
 same 'binary-mode AppImage line' "$h4 Snekkie-2.7.0-x86_64.AppImage" "$(select_asset appimage 2.7.0 "$tmp/SHA256SUMS")"
 same flatpak "$h5 Snekkie-2.7.0-x86_64.flatpak" "$(select_asset flatpak 2.7.0 "$tmp/SHA256SUMS")"
 same dmg "$h6 Snekkie-2.7.0-macos-universal.dmg" "$(select_asset dmg 2.7.0 "$tmp/SHA256SUMS")"
+cat >"$tmp/both" <<SUMS
+$h2  snekkie_3.1.0-1_amd64.deb
+$h3  snekkie_3.1.0-1_arm64.deb
+$h2  snekkie-3.1.0-1.x86_64.rpm
+$h3  snekkie-3.1.0-1.aarch64.rpm
+$h2  Snekkie-3.1.0-x86_64.AppImage
+$h3  Snekkie-3.1.0-aarch64.AppImage
+$h2  Snekkie-3.1.0-x86_64.flatpak
+$h3  Snekkie-3.1.0-aarch64.flatpak
+SUMS
+same 'x86_64 deb beside ARM' "$h2 snekkie_3.1.0-1_amd64.deb" "$(select_asset deb 3.1.0 "$tmp/both")"
+same 'x86_64 Flatpak beside ARM' "$h2 Snekkie-3.1.0-x86_64.flatpak" "$(select_asset flatpak 3.1.0 "$tmp/both")"
+# shellcheck disable=SC2034 # read by the sourced installer
+ARCH=aarch64 DEB_ARCH=arm64
+same 'ARM deb' "$h3 snekkie_3.1.0-1_arm64.deb" "$(select_asset deb 3.1.0 "$tmp/both")"
+same 'ARM rpm' "$h3 snekkie-3.1.0-1.aarch64.rpm" "$(select_asset rpm 3.1.0 "$tmp/both")"
+same 'ARM AppImage' "$h3 Snekkie-3.1.0-aarch64.AppImage" "$(select_asset appimage 3.1.0 "$tmp/both")"
+same 'ARM Flatpak' "$h3 Snekkie-3.1.0-aarch64.flatpak" "$(select_asset flatpak 3.1.0 "$tmp/both")"
+same 'version from ARM checksums' 3.1.0 "$(version_from_sums "$tmp/both")"
+no select_asset flatpak 2.7.0 "$tmp/SHA256SUMS"
+# shellcheck disable=SC2034 # read by the sourced installer
+ARCH=x86_64 DEB_ARCH=amd64
 no select_asset deb 2.6.0 "$tmp/SHA256SUMS"
 no select_asset exe 2.7.0 "$tmp/SHA256SUMS"
 printf '%s  snekkie_2.7.0-2_amd64.deb\n' "$h1" >>"$tmp/SHA256SUMS"
@@ -161,7 +183,7 @@ same 'SHA-256' ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad 
 run() { $shell "$installer" "$@" >"$tmp/out" 2>&1; }
 run --version
 same '--version exit' 0 "$?"
-same '--version text' 'Snekkie installer 1.0.0' "$(cat "$tmp/out")"
+same '--version text' 'Snekkie installer 1.1.0' "$(cat "$tmp/out")"
 run --help
 same '--help exit' 0 "$?"
 grep -q -- '--download-only' "$tmp/out" || fail '--help lists options'
@@ -178,7 +200,7 @@ same 'missing --from value' 2 "$?"
 mkdir "$tmp/no-sums"
 format=appimage
 [ "$(uname -s)" = Darwin ] && format=dmg
-if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || [ "$(uname -s)" = Darwin ]; then
+if [ "$(uname -s)" = Linux ] || [ "$(uname -s)" = Darwin ]; then
     run --from "$tmp/no-sums" --yes --format "$format" --download-only --dir "$tmp"
     same 'missing SHA256SUMS' 2 "$?"
     grep -q 'has no SHA256SUMS' "$tmp/out" || fail 'missing SHA256SUMS is explained'

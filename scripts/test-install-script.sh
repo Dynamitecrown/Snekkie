@@ -97,15 +97,19 @@ esac
 output=$(mktemp)
 status=0
 
+arch=$(uname -m)
+deb_arch=amd64
+[[ $arch == aarch64 ]] && deb_arch=arm64
+
 # The app version a folder's AppImage, Flatpak or disk image was built for.
 release_in() {
     local file name
-    for file in "$1"/Snekkie-*-x86_64.AppImage "$1"/Snekkie-*-x86_64.flatpak "$1"/Snekkie-*-macos-universal.dmg; do
+    for file in "$1"/Snekkie-*-"$arch".AppImage "$1"/Snekkie-*-"$arch".flatpak "$1"/Snekkie-*-macos-universal.dmg; do
         [[ -e $file ]] || continue
         name=${file##*/}
         name=${name#Snekkie-}
-        name=${name%-x86_64.AppImage}
-        name=${name%-x86_64.flatpak}
+        name=${name%-"$arch".AppImage}
+        name=${name%-"$arch".flatpak}
         printf '%s
 ' "${name%-macos-universal.dmg}"
         return 0
@@ -136,19 +140,19 @@ if [[ $mode == inside ]]; then
         fail 'unsupported container image'
     fi
     if [[ $family == deb ]]; then
-        old_file=$(cd "$old" && ls snekkie_*_amd64.deb)
-        new_file=$(cd "$new" && ls snekkie_*_amd64.deb)
+        old_file=$(cd "$old" && ls snekkie_*_$deb_arch.deb)
+        new_file=$(cd "$new" && ls snekkie_*_$deb_arch.deb)
         old_version=${old_file#snekkie_}
-        old_version=${old_version%_amd64.deb}
+        old_version=${old_version%_"$deb_arch".deb}
         new_version=${new_file#snekkie_}
-        new_version=${new_version%_amd64.deb}
+        new_version=${new_version%_"$deb_arch".deb}
     else
-        old_file=$(cd "$old" && ls snekkie-*.x86_64.rpm)
-        new_file=$(cd "$new" && ls snekkie-*.x86_64.rpm)
+        old_file=$(cd "$old" && ls snekkie-*."$arch".rpm)
+        new_file=$(cd "$new" && ls snekkie-*."$arch".rpm)
         old_version=${old_file#snekkie-}
-        old_version=${old_version%.x86_64.rpm}
+        old_version=${old_version%."$arch".rpm}
         new_version=${new_file#snekkie-}
-        new_version=${new_version%.x86_64.rpm}
+        new_version=${new_version%."$arch".rpm}
     fi
     useradd --create-home --shell /bin/sh tester
     printf 'tester ALL=(ALL) NOPASSWD: ALL\n' >/etc/sudoers.d/tester
@@ -235,7 +239,7 @@ if [[ $mode == inside ]]; then
     desktop=$home/.local/share/applications/snekkie.desktop
     icon=$home/.local/share/icons/hicolor/512x512/apps/snekkie.png
     [[ -x $appimage ]] || fail 'AppImage not installed'
-    cmp -s "$appimage" "$old/Snekkie-$old_release-x86_64.AppImage" || fail 'installed AppImage differs'
+    cmp -s "$appimage" "$old/Snekkie-$old_release-$arch.AppImage" || fail 'installed AppImage differs'
     [[ $(stat -c %U "$appimage") == tester ]] || fail 'AppImage not owned by the user'
     grep -qx "Exec=\"$appimage\"" "$desktop" || fail 'desktop entry Exec'
     grep -qx "X-Snekkie-Version=$old_release" "$desktop" || fail 'desktop entry version'
@@ -250,7 +254,7 @@ if [[ $mode == inside ]]; then
     run_installer as_tester sh "$installer" --from "$new" --yes
     expect_status 0
     expect_output "Snekkie will be updated to $new_release (AppImage)"
-    cmp -s "$appimage" "$new/Snekkie-$new_release-x86_64.AppImage" || fail 'AppImage not updated'
+    cmp -s "$appimage" "$new/Snekkie-$new_release-$arch.AppImage" || fail 'AppImage not updated'
     grep -qx "X-Snekkie-Version=$new_release" "$desktop" || fail 'desktop entry not updated'
     expect_package ''
 

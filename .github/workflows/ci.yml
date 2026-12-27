@@ -25,7 +25,7 @@ jobs:
       matrix:
         # Windows is the primary target. Linux and macOS also run the
         # pty-based serial tests that Windows has to skip.
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
 
     runs-on: ${{ matrix.os }}
 
@@ -302,9 +302,17 @@ jobs:
   build-linux:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: test
-    # The binary only runs on systems whose glibc is at least as new as the
-    # one it was built against, so build on the oldest supported runner.
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The binary only runs on systems whose glibc is at least as new as the
+        # one it was built against, so build on the oldest supported runner.
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
 
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -343,7 +351,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist fixtures/revision-0 fixtures/older
-          tar -czf dist/snekkie-linux-x86_64.tar.gz -C target/release snekkie
+          tar -czf dist/snekkie-linux-${{ matrix.arch }}.tar.gz -C target/release snekkie
           bash scripts/package-linux.sh "$VERSION" target/release/snekkie dist 1
           bash scripts/package-appimage.sh "$VERSION" target/release/snekkie dist
           bash scripts/package-linux.sh "$VERSION" target/release/snekkie fixtures/revision-0 0
@@ -354,13 +362,13 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: snekkie-linux
+          name: snekkie-linux-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         with:
-          name: linux-test-fixtures
+          name: linux-test-fixtures-${{ matrix.arch }}
           path: fixtures/
           if-no-files-found: error
 
@@ -368,10 +376,11 @@ jobs:
     # Real package-manager installs, upgrades and removals, a desktop launch,
     # and the online installer, each in a disposable container.
     needs: build-linux
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
         image: [ubuntu:22.04, ubuntu:24.04, debian:12, debian:13, fedora:44, opensuse/leap:16.0, opensuse/tumbleweed]
 
     steps:
@@ -379,12 +388,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: snekkie-linux
+          name: snekkie-linux-${{ matrix.arch }}
           path: dist
 
       - uses: actions/download-artifact@v8
         with:
-          name: linux-test-fixtures
+          name: linux-test-fixtures-${{ matrix.arch }}
           path: fixtures
 
       - name: Package lifecycle and desktop launch
@@ -404,19 +413,27 @@ jobs:
     # Packages the Ubuntu 22.04 binary for the Freedesktop runtime, then
     # installs, launches and updates it, and launches the AppImage.
     needs: build-linux
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         with:
-          name: linux-test-fixtures
+          name: linux-test-fixtures-${{ matrix.arch }}
           path: fixtures
 
       - uses: actions/download-artifact@v8
         with:
-          name: snekkie-linux
+          name: snekkie-linux-${{ matrix.arch }}
           path: dist
 
       - name: Install Flatpak and desktop test tools
@@ -439,8 +456,8 @@ jobs:
         env:
           VERSION: ${{ needs.build-linux.outputs.version }}
         run: |
-          bash scripts/test-linux-portable.sh flatpak "flatpak/Snekkie-$VERSION-x86_64.flatpak" target/portable-smoke/flatpak
-          bash scripts/test-linux-portable.sh appimage "dist/Snekkie-$VERSION-x86_64.AppImage" target/portable-smoke/appimage
+          bash scripts/test-linux-portable.sh flatpak "flatpak/Snekkie-$VERSION-${{ matrix.arch }}.flatpak" target/portable-smoke/flatpak
+          bash scripts/test-linux-portable.sh appimage "dist/Snekkie-$VERSION-${{ matrix.arch }}.AppImage" target/portable-smoke/appimage
 
       - name: Online installer with the Flatpak
         run: |
@@ -452,13 +469,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: linux-launch-screenshots
+          name: linux-launch-screenshots-${{ matrix.arch }}
           path: target/portable-smoke/
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:
-          name: snekkie-flatpak
+          name: snekkie-flatpak-${{ matrix.arch }}
           path: flatpak/*.flatpak
           if-no-files-found: error
 
@@ -576,11 +593,13 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: snekkie-linux
+          pattern: snekkie-linux-*
+          merge-multiple: true
 
       - uses: actions/download-artifact@v8
         with:
-          name: snekkie-flatpak
+          pattern: snekkie-flatpak-*
+          merge-multiple: true
 
       - uses: actions/download-artifact@v8
         with:
@@ -590,11 +609,12 @@ jobs:
       # file, so every package must be listed exactly once.
       - name: Calculate checksums of the final release files
         run: |
-          sha256sum Snekkie-Setup-*.exe snekkie-*-portable.exe snekkie-linux-x86_64.tar.gz \
-            snekkie_*_amd64.deb snekkie-*.x86_64.rpm Snekkie-*-x86_64.AppImage Snekkie-*-x86_64.flatpak \
+          sha256sum Snekkie-Setup-*.exe snekkie-*-portable.exe snekkie-linux-{x86_64,aarch64}.tar.gz \
+            snekkie_*_{amd64,arm64}.deb snekkie-*.{x86_64,aarch64}.rpm \
+            Snekkie-*-{x86_64,aarch64}.AppImage Snekkie-*-{x86_64,aarch64}.flatpak \
             Snekkie-*-macos-universal.dmg > SHA256SUMS
           cat SHA256SUMS
-          [ "$(wc -l < SHA256SUMS)" -eq 8 ]
+          [ "$(wc -l < SHA256SUMS)" -eq 13 ]
 
       - name: Publish release
         env:
@@ -617,8 +637,9 @@ jobs:
               "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$notes_file"
           fi
           gh release create "$GITHUB_REF_NAME" \
-            Snekkie-Setup-*.exe snekkie-*-portable.exe snekkie-linux-x86_64.tar.gz \
-            snekkie_*_amd64.deb snekkie-*.x86_64.rpm Snekkie-*-x86_64.AppImage Snekkie-*-x86_64.flatpak \
+            Snekkie-Setup-*.exe snekkie-*-portable.exe snekkie-linux-{x86_64,aarch64}.tar.gz \
+            snekkie_*_{amd64,arm64}.deb snekkie-*.{x86_64,aarch64}.rpm \
+            Snekkie-*-{x86_64,aarch64}.AppImage Snekkie-*-{x86_64,aarch64}.flatpak \
             Snekkie-*-macos-universal.dmg SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
             "${release_args[@]}"

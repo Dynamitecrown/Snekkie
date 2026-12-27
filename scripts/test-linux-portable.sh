@@ -50,7 +50,7 @@ else
     # package-flatpak.sh installs the runtime without related refs; drawing
     # needs Mesa from the GL extension, which users' installs pull in.
     flatpak --user install --assumeyes --noninteractive flathub \
-        "org.freedesktop.Platform.GL.default/x86_64/$(sed -n 's/^runtime_branch=//p' "$repo/scripts/package-flatpak.sh")"
+        "org.freedesktop.Platform.GL.default/$(uname -m)/$(sed -n 's/^runtime_branch=//p' "$repo/scripts/package-flatpak.sh")"
     flatpak --user install --assumeyes --noninteractive --bundle "$artifact"
     flatpak --user info --show-permissions "$app_id" > "$logs/permissions.txt"
     flatpak --user info --show-metadata "$app_id" > "$logs/metadata.ini"

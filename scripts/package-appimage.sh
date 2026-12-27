@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package the Ubuntu 22.04 x86_64 release binary without installing anything.
+# Package the Ubuntu 22.04 release binary without installing anything.
 # See packaging/README.md for build requirements and tool provenance.
 set -euo pipefail
 export LC_ALL=C
@@ -21,8 +21,19 @@ done
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 binary=$(realpath "$binary")
 test -s "$binary"
-if [[ $(uname -m) != x86_64 ]] || ! readelf -h "$binary" | grep -q 'Machine:.*X86-64'; then
-    echo 'AppImage currently requires the x86_64 Linux binary.' >&2
+case $(uname -m) in
+    x86_64) arch=x86_64 linker_tag=x86-64 \
+        deploy_sha=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d \
+        runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d \
+        machine=X86-64 ;;
+    aarch64) arch=aarch64 linker_tag=AArch64 \
+        deploy_sha=620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff \
+        runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 \
+        machine=AArch64 ;;
+    *) echo 'The AppImage is built for x86_64 or aarch64 only.' >&2; exit 1 ;;
+esac
+if ! readelf -h "$binary" | grep -q "Machine:.*$machine"; then
+    echo "Expected a Linux binary built for this computer's architecture ($arch)." >&2
     exit 1
 fi
 needed_glibc=$(readelf --version-info "$binary" |
@@ -38,7 +49,7 @@ work=$(mktemp -d "$repo/target/appimage-package.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
 # Immutable upstream release tags, with GitHub asset digests verified on
-# 2026-10-15. Neither tooling nor the embedded runtime follows "continuous".
+# 2026-10-15 (x86_64) and 2026-12-27 (aarch64). Neither tooling nor the embedded runtime follows "continuous".
 fetch_checked() {
     local url=$1 expected=$2 destination=$3
     if [[ ! -s $destination ]] || ! printf '%s  %s\n' "$expected" "$destination" | sha256sum --check --status; then
@@ -48,12 +59,12 @@ fetch_checked() {
         mv -- "$destination.part" "$destination"
     fi
 }
-deploy="$cache/linuxdeploy-1-alpha-20251107-1-x86_64.AppImage"
-runtime="$cache/runtime-20251108-x86_64"
-fetch_checked 'https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage' \
-    c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d "$deploy"
-fetch_checked 'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64' \
-    2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d "$runtime"
+deploy="$cache/linuxdeploy-1-alpha-20251107-1-$arch.AppImage"
+runtime="$cache/runtime-20251108-$arch"
+fetch_checked "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-$arch.AppImage" \
+    "$deploy_sha" "$deploy"
+fetch_checked "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch" \
+    "$runtime_sha" "$runtime"
 chmod 0755 "$deploy"
 
 appdir="$work/Snekkie.AppDir"
@@ -72,15 +83,15 @@ libraries=(libxkbcommon.so.0 libxkbcommon-x11.so.0 libXcursor.so.1 libXrandr.so.
 library_args=()
 linker_cache=$(ldconfig -p)
 for soname in "${libraries[@]}"; do
-    path=$(awk -v name="$soname" '$1 == name && /x86-64/ {print $NF; exit}' <<< "$linker_cache")
+    path=$(awk -v name="$soname" -v tag="$linker_tag" '$1 == name && index($0, tag) {print $NF; exit}' <<< "$linker_cache")
     if [[ -z $path || ! -f $path ]]; then
         echo "Missing runtime library: $soname (see packaging/README.md)." >&2
         exit 1
     fi
     library_args+=(--library "$path")
 done
-artifact="$output/Snekkie-$version-x86_64.AppImage"
-export APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 VERSION="$version"
+artifact="$output/Snekkie-$version-$arch.AppImage"
+export APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$arch VERSION="$version"
 export LDAI_RUNTIME_FILE="$runtime" LDAI_OUTPUT="$artifact"
 # No AppImage-specific update feed is advertised: updates remain manual.
 "$deploy" --appdir "$appdir" --executable "$binary" \

@@ -10,7 +10,6 @@ Release: %{snekkie_revision}
 Summary: A tabbed SSH and serial terminal
 License: GPL-3.0-or-later
 URL: https://github.com/Dynamitecrown/Snekkie
-BuildArch: x86_64
 Requires: glibc >= 2.35
 Requires: ca-certificates
 Requires: xdg-utils

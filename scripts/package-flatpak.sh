@@ -19,8 +19,13 @@ done
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 binary=$(realpath "$binary")
 test -s "$binary"
-if [[ $(uname -m) != x86_64 ]] || ! readelf -h "$binary" | grep -q 'Machine:.*X86-64'; then
-    echo 'The Flatpak currently requires the x86_64 Linux binary.' >&2
+case $(uname -m) in
+    x86_64) arch=x86_64 machine=X86-64 ;;
+    aarch64) arch=aarch64 machine=AArch64 ;;
+    *) echo 'The Flatpak is built for x86_64 or aarch64 only.' >&2; exit 1 ;;
+esac
+if ! readelf -h "$binary" | grep -q "Machine:.*$machine"; then
+    echo "Expected a Linux binary built for this computer's architecture ($arch)." >&2
     exit 1
 fi
 mkdir -p "$repo/target/flatpak-tools" "$output"
@@ -45,11 +50,11 @@ flatpak --user remote-add --if-not-exists flathub "$runtime_repo"
 # build-init insists on both being installed, although nothing is compiled
 # here. --no-related skips their locale, GL and codec extensions.
 flatpak --user install --assumeyes --noninteractive --no-related flathub \
-    "org.freedesktop.Platform/x86_64/$runtime_branch" \
-    "org.freedesktop.Sdk/x86_64/$runtime_branch"
+    "org.freedesktop.Platform/$arch/$runtime_branch" \
+    "org.freedesktop.Sdk/$arch/$runtime_branch"
 build="$work/build"
 # build-* commands find runtimes in every installation; they take no --user.
-flatpak build-init --arch=x86_64 "$build" "$app_id" \
+flatpak build-init --arch=$arch "$build" "$app_id" \
     org.freedesktop.Sdk org.freedesktop.Platform "$runtime_branch"
 install -Dm755 "$binary" "$build/files/bin/snekkie"
 install -Dm644 "$repo/LICENSE" "$build/files/share/licenses/$app_id/LICENSE"
@@ -82,9 +87,9 @@ if ! gzip -dc "$catalog" | grep -q "<release[^>]*version=\"$version\""; then
 fi
 mapfile -t permissions < "$repo/packaging/flatpak/finish-args.txt"
 flatpak build-finish --command=snekkie "${permissions[@]}" "$build"
-flatpak build-export --arch=x86_64 "$work/repo" "$build" stable
-artifact="$output/Snekkie-$version-x86_64.flatpak"
-flatpak build-bundle --arch=x86_64 --runtime-repo="$runtime_repo" \
+flatpak build-export --arch=$arch "$work/repo" "$build" stable
+artifact="$output/Snekkie-$version-$arch.flatpak"
+flatpak build-bundle --arch=$arch --runtime-repo="$runtime_repo" \
     "$work/repo" "$artifact" "$app_id" stable
 test -s "$artifact"
 printf 'Built %s\n' "$artifact"

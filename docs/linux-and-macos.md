@@ -1,12 +1,13 @@
 # Installing on Linux and macOS
 
 Snekkie for Linux comes as a `.deb`, an `.rpm`, a Flatpak bundle, an AppImage and a
-plain tarball. The macOS version is a universal app for Apple silicon and Intel Macs.
+plain tarball, each for x86_64 (Intel and AMD) and aarch64 (64-bit ARM). The macOS version is a universal app for Apple silicon and Intel Macs.
 One install script picks the right one for your computer.
 
 > **Availability:** these packages and the install script are available from 2.7.0.
 > Release 2.6.0 and earlier offer only `snekkie-linux-x86_64.tar.gz` for
-> Linux and nothing for macOS.
+> Linux and nothing for macOS. Releases up to 3.0.1 have no ARM packages for Linux, and
+> install script 1.0.0 refuses ARM computers.
 
 ## Install script (recommended)
 
@@ -31,7 +32,7 @@ already up to date. Saved sessions and settings are kept.
 | Fedora, RHEL-compatible, openSUSE and other dnf, yum or zypper systems | `.rpm` |
 | Fedora Silverblue, Kinoite, Bazzite and other image-based systems | Flatpak |
 | Systems with glibc older than 2.35, such as RHEL, Rocky and AlmaLinux 9 | Flatpak |
-| Arch, Manjaro, Gentoo, Void and any other x86_64 Linux | AppImage in `~/.local/bin` |
+| Arch, Manjaro, Gentoo, Void and any other Linux | AppImage in `~/.local/bin` |
 | macOS 11 Big Sur or later | `Snekkie.app` in Applications |
 
 Options:
@@ -52,7 +53,8 @@ releases.
 ## Installing a package yourself
 
 Every package is on the [release page](https://github.com/Dynamitecrown/Snekkie/releases/latest).
-Compare a download with `SHA256SUMS` first: `sha256sum -c SHA256SUMS --ignore-missing`.
+On 64-bit ARM, use the `arm64` `.deb` or the `aarch64` file of the other formats instead
+of the names below. Compare a download with `SHA256SUMS` first: `sha256sum -c SHA256SUMS --ignore-missing`.
 
 **Debian and Ubuntu:** `sudo apt install ./snekkie_<version>-1_amd64.deb`
 
@@ -69,6 +71,11 @@ keyboard libraries that Snekkie loads. Removing the package leaves your settings
 from the menu or with `flatpak run io.github.Dynamitecrown.Snekkie`. Flatpak downloads
 the Freedesktop runtime from Flathub the first time. To update, install the newer
 bundle with `--reinstall`.
+
+**Steam Frame:** its SteamOS runs on ARM and keeps the system read-only, so use the Flatpak.
+In desktop mode, open Konsole in the folder with the download and run
+`flatpak install --user ./Snekkie-<version>-aarch64.flatpak`. Snekkie then appears in the
+application menu; to start it outside desktop mode, add it to Steam as a non-Steam game.
 
 **AppImage:** `chmod +x Snekkie-<version>-x86_64.AppImage`, then run it. AppImages need
 FUSE; if it doesn't start, install your distribution's `fuse3` package.
@@ -129,7 +136,10 @@ Package-manager updates aren't automatic, because Snekkie isn't in a distributio
 
 ## Limits
 
-- Linux packages are built for x86_64 only. Other architectures can build from source.
+- Linux packages are built for x86_64 and aarch64 only. 32-bit ARM and other
+  architectures can build from source.
+- On a Steam Frame, the Flatpak has been checked to install, open and draw. Controller
+  and on-screen keyboard input haven't been tested.
 - The `.deb`, `.rpm`, AppImage and tarball need glibc 2.35 or newer (Ubuntu 22.04,
   Debian 12, Fedora 36 or later). Older systems can use the Flatpak.
 - The Flatpak is a bundle from GitHub releases, not a Flathub listing, so `flatpak update`

@@ -25,8 +25,13 @@ done
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 binary=$(realpath "$binary")
 test -s "$binary"
-if [[ $(uname -m) != x86_64 ]] || ! readelf -h "$binary" | grep -q 'Machine:.*X86-64'; then
-    echo 'Linux packages currently require the x86_64 Linux binary.' >&2
+case $(uname -m) in
+    x86_64) arch=x86_64 deb_arch=amd64 machine=X86-64 ;;
+    aarch64) arch=aarch64 deb_arch=arm64 machine=AArch64 ;;
+    *) echo 'Linux packages are built for x86_64 or aarch64 only.' >&2; exit 1 ;;
+esac
+if ! readelf -h "$binary" | grep -q "Machine:.*$machine"; then
+    echo "Expected a Linux binary built for this computer's architecture ($arch)." >&2
     exit 1
 fi
 
@@ -57,14 +62,14 @@ rpm_version=${deb_version/+/.}
 # dpkg-shlibdeps needs a source-package control file even with -O. Keep all
 # generated metadata under target, outside the checkout's packaging sources.
 mkdir -p "$work/debian"
-cat > "$work/debian/control" <<'CONTROL'
+cat > "$work/debian/control" <<CONTROL
 Source: snekkie
 Section: net
 Priority: optional
 Maintainer: Dynamitecrown <67209475+Dynamitecrown@users.noreply.github.com>
 
 Package: snekkie
-Architecture: amd64
+Architecture: $deb_arch
 Description: A tabbed SSH and serial terminal
 CONTROL
 elf_dependencies=$(cd "$work" && dpkg-shlibdeps -O -e"$payload/usr/bin/snekkie")
@@ -87,7 +92,7 @@ Package: snekkie
 Version: $deb_version-$revision
 Section: net
 Priority: optional
-Architecture: amd64
+Architecture: $deb_arch
 Maintainer: Dynamitecrown <67209475+Dynamitecrown@users.noreply.github.com>
 Installed-Size: $installed_size
 Depends: $elf_dependencies, $runtime_dependencies
@@ -99,7 +104,7 @@ CONTROL
 chmod 0755 "$debroot/DEBIAN"
 chmod 0644 "$debroot/DEBIAN/control"
 (cd "$debroot" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
-deb="$output/snekkie_${deb_version}-${revision}_amd64.deb"
+deb="$output/snekkie_${deb_version}-${revision}_${deb_arch}.deb"
 dpkg-deb --root-owner-group --build "$debroot" "$deb"
 
 rpmtop="$work/rpm"
@@ -109,7 +114,7 @@ rpmbuild -bb "$repo/packaging/linux/snekkie.spec.in" \
     --define "snekkie_version $rpm_version" \
     --define "snekkie_revision $revision" \
     --define "snekkie_payload $payload"
-rpm_package="$rpmtop/RPMS/x86_64/snekkie-${rpm_version}-${revision}.x86_64.rpm"
+rpm_package="$rpmtop/RPMS/$arch/snekkie-${rpm_version}-${revision}.$arch.rpm"
 test -s "$rpm_package"
 # Do not silently publish an RPM if a build host has disabled automatic ELF
 # dependencies. Runtime SONAME additions complement, not replace, that scan.

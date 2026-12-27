@@ -39,10 +39,13 @@ fi
 version=${2:?Missing app version}
 deb_version=${version/-/~}
 rpm_version=${deb_version/+/.}
-deb=/packages/snekkie_${deb_version}-1_amd64.deb
-old_deb=/fixtures/snekkie_${deb_version}-0_amd64.deb
-rpm_package=/packages/snekkie-${rpm_version}-1.x86_64.rpm
-old_rpm=/fixtures/snekkie-${rpm_version}-0.x86_64.rpm
+arch=$(uname -m)
+deb_arch=amd64
+[[ $arch == aarch64 ]] && deb_arch=arm64
+deb=/packages/snekkie_${deb_version}-1_${deb_arch}.deb
+old_deb=/fixtures/snekkie_${deb_version}-0_${deb_arch}.deb
+rpm_package=/packages/snekkie-${rpm_version}-1.$arch.rpm
+old_rpm=/fixtures/snekkie-${rpm_version}-0.$arch.rpm
 
 if command -v apt-get >/dev/null; then
     family=deb
@@ -83,7 +86,7 @@ test -s "$previous"
 
 if [[ $family == deb ]]; then
     [[ $(dpkg-deb -f "$current" Package) == snekkie ]]
-    [[ $(dpkg-deb -f "$current" Architecture) == amd64 ]]
+    [[ $(dpkg-deb -f "$current" Architecture) == "$deb_arch" ]]
     dpkg --compare-versions "$(dpkg-deb -f "$previous" Version)" lt "$(dpkg-deb -f "$current" Version)"
     dependencies=$(dpkg-deb -f "$current" Depends)
     [[ $dependencies == *'libc6 (>= 2.35)'* && $dependencies != *libudev* ]]
@@ -93,7 +96,7 @@ if [[ $family == deb ]]; then
         exit 1
     fi
 else
-    [[ $(rpm -qp --queryformat '%{NAME} %{ARCH}' "$current") == 'snekkie x86_64' ]]
+    [[ $(rpm -qp --queryformat '%{NAME} %{ARCH}' "$current") == "snekkie $arch" ]]
     [[ $(rpm -qp --queryformat '%{RELEASE}' "$previous") == 0 ]]
     [[ $(rpm -qp --queryformat '%{RELEASE}' "$current") == 1 ]]
     dependencies=$(rpm -qp --requires "$current")

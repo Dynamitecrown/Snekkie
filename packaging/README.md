@@ -1,13 +1,14 @@
 # Linux and macOS packaging
 
-Release CI builds every package from one binary per platform. The scripts can also run
+Release CI builds every package from one binary per platform and, on Linux, per
+architecture (x86_64 and aarch64, on native runners). The scripts can also run
 by hand; none of them installs anything on the machine that runs it.
 
 | Output | Script | Built on |
 | --- | --- | --- |
-| `snekkie_<v>-1_amd64.deb`, `snekkie-<v>-1.x86_64.rpm` | [`scripts/package-linux.sh`](../scripts/package-linux.sh) | Ubuntu 22.04 |
-| `Snekkie-<v>-x86_64.AppImage` | [`scripts/package-appimage.sh`](../scripts/package-appimage.sh) | Ubuntu 22.04 |
-| `Snekkie-<v>-x86_64.flatpak` | [`scripts/package-flatpak.sh`](../scripts/package-flatpak.sh) | Ubuntu 24.04 |
+| `snekkie_<v>-1_<amd64\|arm64>.deb`, `snekkie-<v>-1.<arch>.rpm` | [`scripts/package-linux.sh`](../scripts/package-linux.sh) | Ubuntu 22.04 |
+| `Snekkie-<v>-<arch>.AppImage` | [`scripts/package-appimage.sh`](../scripts/package-appimage.sh) | Ubuntu 22.04 |
+| `Snekkie-<v>-<arch>.flatpak` | [`scripts/package-flatpak.sh`](../scripts/package-flatpak.sh) | Ubuntu 24.04 |
 | `Snekkie-<v>-macos-universal.dmg` | [`scripts/package-macos.sh`](../scripts/package-macos.sh) | macOS |
 | `snekkie-install.sh` | [`installer/unix/snekkie-install.sh`](../installer/unix/snekkie-install.sh) | (a script) |
 
@@ -26,7 +27,7 @@ bash scripts/package-appimage.sh 2.7.0            # AppImage into dist/
 bash scripts/package-flatpak.sh 2.7.0             # Flatpak bundle (needs flatpak, appstream-compose)
 ```
 
-Each takes `VERSION [BINARY] [OUTPUT_DIRECTORY]`; `package-linux.sh` also takes a
+The scripts package for the architecture they run on. Each takes `VERSION [BINARY] [OUTPUT_DIRECTORY]`; `package-linux.sh` also takes a
 package revision (default 1). On macOS, build both architectures with
 `MACOSX_DEPLOYMENT_TARGET=11.0`, then `bash scripts/package-macos.sh 2.7.0`.
 
@@ -84,7 +85,7 @@ Destructive checks refuse to run outside disposable containers or GitHub-hosted 
 
 Running the container tests from Windows or macOS needs Docker and Linux paths; see each
 script's usage line. CI runs them on Ubuntu 22.04 and 24.04, Debian 12 and 13, Fedora 44,
-and openSUSE Leap 16 and Tumbleweed, and launches the app on Apple silicon and Intel Macs.
+and openSUSE Leap 16 and Tumbleweed, on x86_64 and aarch64, and launches the app on Apple silicon and Intel Macs.
 
 ## Publishing
 

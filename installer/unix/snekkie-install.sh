@@ -13,13 +13,16 @@
 #
 # shellcheck shell=sh disable=SC3043
 
-INSTALLER_VERSION=1.0.0
+INSTALLER_VERSION=1.1.0
 REPOSITORY=Dynamitecrown/Snekkie
 APP_ID=io.github.Dynamitecrown.Snekkie
 FLATHUB_REPO=https://dl.flathub.org/repo/flathub.flatpakrepo
 # The Linux builds need this glibc (Ubuntu 22.04). Flatpak brings its own.
 GLIBC_FLOOR=2.35
 MACOS_FLOOR=11.0
+# Package names use these; main() switches them on 64-bit ARM.
+ARCH=x86_64
+DEB_ARCH=amd64
 MAX_PACKAGE_BYTES=536870912
 NL='
 '
@@ -58,7 +61,7 @@ Options:
 Automatic choice: apt-based systems (Debian, Ubuntu, Mint, Pop!_OS) get the
 .deb; dnf, yum or zypper systems (Fedora, RHEL, openSUSE) get the .rpm;
 Fedora Atomic and other image-based systems, and systems older than glibc
-$GLIBC_FLOOR, get the Flatpak; any other x86_64 Linux gets the AppImage, and
+$GLIBC_FLOOR, get the Flatpak; any other Linux gets the AppImage, and
 macOS gets the universal disk image. An existing installation is updated in
 the format it already uses.
 USAGE
@@ -100,10 +103,10 @@ deb_version() { printf '%s' "$1" | sed 's/-/~/'; }
 asset_pattern() {
     local format="$1" version="$2"
     case $format in
-        deb) printf 'snekkie_%s-[0-9]+_amd64\\.deb' "$(ere_escape "$(deb_version "$version")")" ;;
-        rpm) printf 'snekkie-%s-[0-9]+\\.x86_64\\.rpm' "$(ere_escape "$(deb_version "$version")")" ;;
-        appimage) printf 'Snekkie-%s-x86_64\\.AppImage' "$(ere_escape "$version")" ;;
-        flatpak) printf 'Snekkie-%s-x86_64\\.flatpak' "$(ere_escape "$version")" ;;
+        deb) printf 'snekkie_%s-[0-9]+_%s\\.deb' "$(ere_escape "$(deb_version "$version")")" "$DEB_ARCH" ;;
+        rpm) printf 'snekkie-%s-[0-9]+\\.%s\\.rpm' "$(ere_escape "$(deb_version "$version")")" "$ARCH" ;;
+        appimage) printf 'Snekkie-%s-%s\\.AppImage' "$(ere_escape "$version")" "$ARCH" ;;
+        flatpak) printf 'Snekkie-%s-%s\\.flatpak' "$(ere_escape "$version")" "$ARCH" ;;
         dmg) printf 'Snekkie-%s-macos-universal\\.dmg' "$(ere_escape "$version")" ;;
         *) return 1 ;;
     esac
@@ -135,10 +138,10 @@ version_from_sums() {
     local sums="$1" versions
     # Separate expressions: BSD sed on macOS has no \| alternation.
     versions=$(sed -n \
-        -e 's/^[0-9a-f]\{64\} [ *]Snekkie-\(.*\)-x86_64\.AppImage$/\1/p' \
-        -e 's/^[0-9a-f]\{64\} [ *]Snekkie-\(.*\)-x86_64\.flatpak$/\1/p' \
+        -e 's/^[0-9a-f]\{64\} [ *]Snekkie-\(.*\)-'"$ARCH"'\.AppImage$/\1/p' \
+        -e 's/^[0-9a-f]\{64\} [ *]Snekkie-\(.*\)-'"$ARCH"'\.flatpak$/\1/p' \
         -e 's/^[0-9a-f]\{64\} [ *]Snekkie-\(.*\)-macos-universal\.dmg$/\1/p' \
-        -e 's/^[0-9a-f]\{64\} [ *]snekkie_\(.*\)-[0-9][0-9]*_amd64\.deb$/\1/p' "$sums" |
+        -e 's/^[0-9a-f]\{64\} [ *]snekkie_\(.*\)-[0-9][0-9]*_'"$DEB_ARCH"'\.deb$/\1/p' "$sums" |
         sed 's/~/-/' | sort -u)
     [ -n "$versions" ] || return 1
     case $versions in *"$NL"*) return 1 ;; esac
@@ -543,7 +546,8 @@ main() {
         Linux)
             case $(uname -m) in
                 x86_64 | amd64) ;;
-                *) die "Snekkie for Linux is built for x86_64 (64-bit Intel and AMD) computers, not $(uname -m)." ;;
+                aarch64 | arm64) ARCH=aarch64 DEB_ARCH=arm64 ;;
+                *) die "Snekkie for Linux is built for 64-bit Intel, AMD and ARM computers, not $(uname -m)." ;;
             esac
             ;;
         Darwin)
