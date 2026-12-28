@@ -493,16 +493,24 @@ impl Sidebar {
             for (index, tunnel) in self.draft.tunnels.iter_mut().enumerate() {
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut tunnel.enabled, "").on_hover_text("Start this tunnel with the session");
-                        ComboBox::from_id_salt("tunnel_kind")
+                        let enabled = ui.checkbox(&mut tunnel.enabled, "");
+                        enabled.widget_info(|| {
+                            let name = "Start this tunnel with the session";
+                            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), tunnel.enabled, name)
+                        });
+                        enabled.on_hover_text("Start this tunnel with the session");
+                        let kind = ComboBox::from_id_salt("tunnel_kind")
                             .selected_text(tunnel.kind.label())
                             .show_ui(ui, |ui| {
                                 for kind in TunnelKind::ALL {
                                     ui.selectable_value(&mut tunnel.kind, kind, kind.label());
                                 }
                             })
-                            .response
-                            .on_hover_text(
+                            .response;
+                        kind.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), "Tunnel type")
+                        });
+                        kind.on_hover_text(
                                 "Local: a port on this computer reaches a host as the server sees it (ssh -L).\nRemote: a port on the server reaches a host as this computer sees it (ssh -R).\nDynamic: a SOCKS5 proxy on this computer (ssh -D).",
                             );
                         if ui.small_button("×").on_hover_text("Remove this tunnel").clicked() {
@@ -519,8 +527,14 @@ impl Sidebar {
                         };
                         row(ui, "Destination", |ui| {
                             let width = (ui.available_width() - 70.0).max(60.0);
-                            ui.add(text_field(&mut tunnel.host, "host", width)).on_hover_text(seen);
-                            ui.add(DragValue::new(&mut tunnel.port).range(0..=65535)).on_hover_text(seen);
+                            let host = ui.add(text_field(&mut tunnel.host, "host", width)).on_hover_text(seen);
+                            let port = ui.add(DragValue::new(&mut tunnel.port).range(0..=65535));
+                            port.widget_info(|| {
+                                let name = "Destination port";
+                                egui::WidgetInfo::labeled(egui::WidgetType::DragValue, ui.is_enabled(), name)
+                            });
+                            port.on_hover_text(seen);
+                            host
                         });
                     }
                     ui.checkbox(&mut tunnel.allow_others, "Allow other computers to connect").on_hover_text(
@@ -557,22 +571,27 @@ impl Sidebar {
         row(ui, "Username", |ui| ui.add(text_field(&mut self.draft.username, "", ui.available_width())));
         let mut auth = self.draft.auth();
         row(ui, "Authentication", |ui| {
-            ComboBox::from_id_salt("auth").width(ui.available_width()).truncate().selected_text(auth.label()).show_ui(
-                ui,
-                |ui| {
+            ComboBox::from_id_salt("auth")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(auth.label())
+                .show_ui(ui, |ui| {
                     for option in Auth::ALL {
                         ui.selectable_value(&mut auth, option, option.label());
                     }
-                },
-            );
+                })
+                .response
         });
         self.draft.auth = auth.as_str().to_string();
         if auth == Auth::Key {
             row(ui, "Key file", |ui| {
-                with_trailing_button(ui, "Browse…", |ui, width| {
-                    ui.add(text_field(&mut self.draft.key_file, "~/.ssh/id_ed25519", width));
-                })
-                .then(|| actions.push(Action::BrowseKey));
+                let (field, browse) = with_trailing_button(ui, "Browse…", |ui, width| {
+                    ui.add(text_field(&mut self.draft.key_file, "~/.ssh/id_ed25519", width))
+                });
+                if browse {
+                    actions.push(Action::BrowseKey);
+                }
+                field
             });
         }
     }
@@ -606,7 +625,8 @@ impl Sidebar {
                             self.draft.host.clone_from(args);
                         }
                     }
-                });
+                })
+                .response
         });
         let width = ui.available_width() - LABEL_WIDTH - ui.spacing().item_spacing.x;
         row(ui, "Program", |ui| ui.add(text_field(&mut self.draft.device, "default shell", width)));
@@ -617,7 +637,7 @@ impl Sidebar {
 
     fn serial_page(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         row(ui, "Port", |ui| {
-            let refresh = with_trailing_button(ui, "🔄", |ui, width| {
+            let (combo, refresh) = with_trailing_button(ui, "🔄", |ui, width| {
                 // Re-scan each time the list is opened, so a console cable
                 // plugged in after launch shows up without hitting Refresh.
                 let button_id = ui.make_persistent_id("serial_port");
@@ -637,9 +657,11 @@ impl Sidebar {
                 };
                 let mut picked: Option<String> = None;
                 let mut other = false;
-                ComboBox::from_id_salt("serial_port").width(width).truncate().selected_text(selected_text).show_ui(
-                    ui,
-                    |ui| {
+                let combo = ComboBox::from_id_salt("serial_port")
+                    .width(width)
+                    .truncate()
+                    .selected_text(selected_text)
+                    .show_ui(ui, |ui| {
                         for choice in &choices {
                             let r = ui.selectable_label(choice.device == self.draft.device, &choice.label);
                             if r.clicked() {
@@ -654,23 +676,24 @@ impl Sidebar {
                         if ui.selectable_label(false, "Other…").clicked() {
                             other = true;
                         }
-                    },
-                );
+                    });
                 if let Some(device) = picked {
                     self.draft.device = device;
                 }
                 if other {
                     actions.push(Action::OtherDevice);
                 }
+                combo.response
             });
             if refresh {
                 self.refresh_ports();
             }
+            combo
         });
 
         row(ui, "Speed", |ui| {
             let mut other_baud = false;
-            ComboBox::from_id_salt("baud")
+            let combo = ComboBox::from_id_salt("baud")
                 .width(ui.available_width())
                 .truncate()
                 .selected_text(self.draft.baud.to_string())
@@ -686,10 +709,12 @@ impl Sidebar {
                     if ui.selectable_label(false, "Other…").clicked() {
                         other_baud = true;
                     }
-                });
+                })
+                .response;
             if other_baud {
                 actions.push(Action::OtherBaud);
             }
+            combo
         });
         row(ui, "Data bits", |ui| {
             ComboBox::from_id_salt("bytesize")
@@ -700,7 +725,8 @@ impl Sidebar {
                     for bits in DATA_BITS {
                         ui.selectable_value(&mut self.draft.bytesize, bits, bits.to_string());
                     }
-                });
+                })
+                .response
         });
         row(ui, "Parity", |ui| {
             ComboBox::from_id_salt("parity")
@@ -711,7 +737,8 @@ impl Sidebar {
                     for parity in PARITIES {
                         ui.selectable_value(&mut self.draft.parity, parity.to_string(), parity);
                     }
-                });
+                })
+                .response
         });
         row(ui, "Stop bits", |ui| {
             ComboBox::from_id_salt("stopbits")
@@ -722,7 +749,8 @@ impl Sidebar {
                     for stop in STOP_BITS {
                         ui.selectable_value(&mut self.draft.stopbits, stop, format!("{stop}"));
                     }
-                });
+                })
+                .response
         });
 
         // The serial driver takes one flow control mode at a time.
@@ -768,10 +796,13 @@ impl Sidebar {
         row(ui, "Font family", |ui| font_picker(ui, "session_font", &mut self.draft.font_family, monospace_fonts));
         row(ui, "Font size", |ui| ui.add(DragValue::new(&mut self.draft.font_size).range(6..=48)));
         row(ui, "Log session to", |ui| {
-            with_trailing_button(ui, "Browse…", |ui, width| {
-                ui.add(text_field(&mut self.draft.log_path, "(no session logging)", width));
-            })
-            .then(|| actions.push(Action::BrowseLog));
+            let (field, browse) = with_trailing_button(ui, "Browse…", |ui, width| {
+                ui.add(text_field(&mut self.draft.log_path, "(no session logging)", width))
+            });
+            if browse {
+                actions.push(Action::BrowseLog);
+            }
+            field
         });
         egui::CollapsingHeader::new("Logging options").show(ui, |ui| {
         if ui.button("Automatic log filename").clicked() {
@@ -799,14 +830,14 @@ impl Sidebar {
             ui.add(egui::Label::new(egui::RichText::new("Passwords will be stored locally in plain text.").color(ui.visuals().warn_fg_color)).wrap());
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Rotate log at");
-            ui.add(DragValue::new(&mut self.draft.log_rotate_mb).range(0..=1024).suffix(" MiB"));
+            let label = ui.label("Rotate log at");
+            ui.add(DragValue::new(&mut self.draft.log_rotate_mb).range(0..=1024).suffix(" MiB")).labelled_by(label.id);
             ui.checkbox(&mut self.draft.log_rotate_daily, "Rotate daily");
         });
         });
         row(ui, "Local echo", |ui| {
             let mut echo = self.draft.local_echo();
-            ComboBox::from_id_salt("local_echo")
+            let combo = ComboBox::from_id_salt("local_echo")
                 .width(ui.available_width())
                 .truncate()
                 .selected_text(echo.label())
@@ -821,10 +852,11 @@ impl Sidebar {
                      the device says it will echo; off for SSH, serial and raw TCP.",
                 );
             self.draft.local_echo = echo.as_str().to_string();
+            combo
         });
         row(ui, "Backspace", |ui| {
             let mut backspace = self.draft.backspace();
-            ComboBox::from_id_salt("backspace")
+            let combo = ComboBox::from_id_salt("backspace")
                 .width(ui.available_width())
                 .truncate()
                 .selected_text(backspace.label())
@@ -838,11 +870,12 @@ impl Sidebar {
                     "What the Backspace key sends. Try Ctrl+H if Backspace doesn't erase on an older device.",
                 );
             self.draft.backspace = backspace.as_str().to_string();
+            combo
         });
         if self.draft.kind() == Kind::Serial {
             row(ui, "Enter sends", |ui| {
                 let mut enter = EnterSends::parse(&self.draft.enter_sends);
-                ComboBox::from_id_salt("enter_sends")
+                let combo = ComboBox::from_id_salt("enter_sends")
                     .width(ui.available_width())
                     .truncate()
                     .selected_text(enter.label())
@@ -854,6 +887,7 @@ impl Sidebar {
                     .response
                     .on_hover_text("The line ending Enter and pasted lines send. Most consoles want CR.");
                 self.draft.enter_sends = enter.as_str().to_string();
+                combo
             });
             ui.checkbox(&mut self.draft.lf_to_crlf, "Treat received LF as CR+LF")
                 .on_hover_text("For devices whose output steps down without returning to the left edge.");
@@ -1299,19 +1333,20 @@ fn text_field<'t>(text: &'t mut String, hint: &str, width: f32) -> TextEdit<'t> 
 /// Width of the label column in the forms.
 const LABEL_WIDTH: f32 = 96.0;
 
-/// One form row: a fixed-width label, then the widget in the rest.
-fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// One form row: a fixed-width label, then the widget in the rest. `add`
+/// returns that widget so screen readers can name it after the label.
+fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> egui::Response) -> egui::Response {
     ui.horizontal(|ui| {
         let height = ui.spacing().interact_size.y;
-        ui.allocate_ui_with_layout(
+        let label = ui.allocate_ui_with_layout(
             egui::vec2(LABEL_WIDTH, height),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_width(LABEL_WIDTH);
-                ui.label(label);
+                ui.label(label)
             },
         );
-        add(ui)
+        add(ui).labelled_by(label.inner.id)
     })
     .inner
 }
@@ -1327,19 +1362,27 @@ fn button_width(ui: &Ui, text: &str) -> f32 {
         .ceil()
 }
 
-/// A widget filling the row with a button after it. Returns whether the
-/// button was clicked.
-fn with_trailing_button(ui: &mut Ui, button: &str, add: impl FnOnce(&mut Ui, f32)) -> bool {
+/// A widget filling the row with a button after it. Returns the widget and
+/// whether the button was clicked.
+fn with_trailing_button(
+    ui: &mut Ui,
+    button: &str,
+    add: impl FnOnce(&mut Ui, f32) -> egui::Response,
+) -> (egui::Response, bool) {
     let width = (ui.available_width() - button_width(ui, button) - ui.spacing().item_spacing.x).max(40.0);
     // Boxed in, because a truncating combo box measures its text against
     // everything left in the row and would push the button out of the panel.
     let height = ui.spacing().interact_size.y;
-    ui.allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_max_width(width);
-        add(ui, width);
-    });
+    let widget = ui
+        .allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_max_width(width);
+            add(ui, width)
+        })
+        .inner;
     let response = ui.button(button);
-    if button == "🔄" { response.on_hover_text("Refresh the port list").clicked() } else { response.clicked() }
+    let clicked =
+        if button == "🔄" { response.on_hover_text("Refresh the port list").clicked() } else { response.clicked() };
+    (widget, clicked)
 }
 
 /// Combo of installed monospace fonts, with "(system monospace)" for the
@@ -1412,6 +1455,42 @@ mod tests {
         );
         harness.run_ok();
         harness
+    }
+
+    #[test]
+    fn every_form_input_has_a_screen_reader_name() {
+        use egui::accesskit::Role;
+
+        let mut harness = saved_sessions_harness_sized([300.0, 2000.0]);
+        let mut seen = std::collections::BTreeSet::new();
+        for kind in Kind::ALL {
+            for page in [Page::for_kind(kind), Page::Advanced] {
+                let sidebar = &mut harness.state_mut().sidebar;
+                sidebar.set_kind(kind);
+                sidebar.draft.auth = Auth::Key.as_str().to_string();
+                sidebar.draft.tunnels = vec![Tunnel::default()];
+                sidebar.page = page;
+                harness.run_ok();
+                for header in ["Tunnels (1)", "Logging options"] {
+                    if harness.query_by_label(header).is_some() {
+                        harness.get_by_label(header).click();
+                        harness.run_ok();
+                    }
+                }
+                for role in [Role::TextInput, Role::ComboBox, Role::SpinButton, Role::CheckBox] {
+                    for node in harness.query_all_by_role(role) {
+                        let name = node.accesskit_node().label().unwrap_or_default();
+                        assert!(!name.is_empty(), "unnamed {role:?} on {page:?} for {kind:?}");
+                        seen.insert(name);
+                    }
+                }
+            }
+        }
+        for name in
+            ["Username", "Authentication", "Key file", "Port", "Destination port", "Tunnel type", "Rotate log at"]
+        {
+            assert!(seen.contains(name), "{name} is missing from {seen:?}");
+        }
     }
 
     #[test]
