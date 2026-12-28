@@ -199,7 +199,7 @@ Offline installers and a portable build are on the [releases page](https://githu
 One script picks the `.deb`, `.rpm`, Flatpak, AppImage or universal macOS app for your computer, verifies it against the release checksums and installs it. Run it again to update.
 
 ```bash
-curl -fsSLO https://github.com/Dynamitecrown/Snekkie/releases/download/unix-installer-v1.0.0/snekkie-install.sh
+curl -fsSLO https://github.com/Dynamitecrown/Snekkie/releases/download/unix-installer-v1.1.0/snekkie-install.sh
 sh snekkie-install.sh
 ```
 

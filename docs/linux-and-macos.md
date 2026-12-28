@@ -16,7 +16,7 @@ It finds the latest stable release on GitHub, downloads the package that suits y
 system, checks it against the release's `SHA256SUMS` file and installs it:
 
 ```bash
-curl -fsSLO https://github.com/Dynamitecrown/Snekkie/releases/download/unix-installer-v1.0.0/snekkie-install.sh
+curl -fsSLO https://github.com/Dynamitecrown/Snekkie/releases/download/unix-installer-v1.1.0/snekkie-install.sh
 sh snekkie-install.sh
 ```
 
