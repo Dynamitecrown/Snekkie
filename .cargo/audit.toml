@@ -15,6 +15,12 @@ ignore = [
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0372",
+    # zbus before 6.9.0: a local program can cut another one off from D-Bus with
+    # a malformed message. Availability only, and Snekkie uses zbus only for
+    # Linux screen-reader support, through egui-winit/accesskit_unix. egui 0.38.1
+    # still needs zbus 5. Remove once atspi, accesskit and egui move to zbus 6.9
+    # (https://github.com/AccessKit/accesskit/issues/881).
+    "RUSTSEC-2026-0724",
     # chrono is unmaintained, with no known vulnerability. russh-sftp depends
     # on it too, so dropping Snekkie's own use wouldn't remove it. Revisit when
     # russh-sftp moves off chrono.
